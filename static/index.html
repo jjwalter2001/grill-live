@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grill Live</title>
+<meta name="theme-color" content="#141110">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Grill Live">
+<script>
+try {
+  const pick = new URLSearchParams(location.search).get('theme') || localStorage.getItem('grill-theme') || 'ember';
+  document.documentElement.dataset.theme = pick === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'daylight' : 'ember') : pick;
+} catch (e) {}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>🔥 Grill Live</h1>
+    <span class="sub" id="devname">Pit Boss</span>
+    <div class="live"><span class="dot" id="dot"></span><span id="livetxt">Connecting…</span></div>
+    <button class="hdr-btn" id="alerts-btn" title="Telegram alerts">🔔 Alerts</button>
+    <div class="theme-wrap">
+      <button class="theme-btn" id="theme-btn" aria-haspopup="true"><span class="sw"><i></i><i></i><i></i></span><span id="theme-name">Theme</span></button>
+      <div class="theme-menu" id="theme-menu" hidden></div>
+    </div>
+    <button class="phone-btn" id="phone-btn" hidden>📱 Open on phone</button>
+  </header>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <div class="modal" id="phone-modal" hidden>
+    <div class="modal-card" role="dialog" aria-label="Open on your phone">
+      <h2>Open on your phone</h2>
+      <p>Point your phone's camera at the code.</p>
+      <img id="phone-qr" alt="QR code for the dashboard address">
+      <div class="phone-url" id="phone-url"></div>
+      <p class="fine">Your phone needs to be on the same Wi-Fi as this computer. Once it's open, use <b>Add to Home Screen</b> to keep it one tap away.</p>
+      <button id="phone-close">Done</button>
+    </div>
+  </div>
+
+  <div class="modal" id="alerts-modal" hidden>
+    <div class="modal-card wide" role="dialog" aria-label="Telegram alerts">
+      <h2>Telegram alerts</h2>
+      <p class="fine" id="tg-status">Checking Telegram status…</p>
+      <div class="form-grid" id="alerts-form">
+        <label class="toggle-row"><input type="checkbox" id="al-enabled"> Enable alerts</label>
+        <label class="toggle-row"><input type="checkbox" id="al-errors"> Hardware / firmware errors</label>
+        <label class="toggle-row"><input type="checkbox" id="al-preheat"> Preheat reached</label>
+        <label class="toggle-row"><input type="checkbox" id="al-probeTarget"> Probe target reached</label>
+        <label class="toggle-row"><input type="checkbox" id="al-lowHopper"> Low pellet hopper</label>
+        <label class="field-row">Low hopper threshold (lb) <input type="number" step="0.5" min="0.5" max="40" id="al-lowHopperLbs"></label>
+        <label class="toggle-row"><input type="checkbox" id="al-flameout"> Possible flameout</label>
+        <label class="toggle-row"><input type="checkbox" id="al-cookDone"> Cook complete summary</label>
+      </div>
+      <div class="modal-actions">
+        <button id="alerts-test" class="ghost">Send test message</button>
+        <button id="alerts-save" class="primary">Save</button>
+        <button id="alerts-close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="login-modal" hidden>
+    <div class="modal-card" role="dialog" aria-label="Sign in">
+      <h2>Sign in</h2>
+      <p class="fine">Enter your dashboard API token to continue.</p>
+      <form id="login-form">
+        <input type="password" id="login-token" class="text-in" placeholder="API token" autocomplete="current-password" required>
+        <p class="err-msg" id="login-err" hidden></p>
+        <div class="modal-actions">
+          <button type="submit" class="primary">Sign in</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal" id="poweroff-modal" hidden>
+    <div class="modal-card" role="dialog" aria-label="Confirm turn off">
+      <h2>Turn off grill?</h2>
+      <p class="fine">This sends the shutdown command to the grill controller (cool-down cycle). There is no remote power-on.</p>
+      <div class="modal-actions">
+        <button id="poweroff-confirm" class="danger">Turn off grill</button>
+        <button id="poweroff-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="cook-modal" hidden>
+    <div class="modal-card wide" role="dialog" aria-label="Edit cook notes">
+      <h2>Cook details</h2>
+      <div class="form-grid">
+        <label class="field-col">Cook name <input type="text" id="cook-name-in" class="text-in" maxlength="120" placeholder="e.g. Brisket overnight"></label>
+        <label class="field-col">Notes <textarea id="cook-notes-in" class="text-in" rows="4" maxlength="2000" placeholder="Rub, wood pellets, wrap temp, lessons learned..."></textarea></label>
+      </div>
+      <div class="modal-actions">
+        <button id="cook-save" class="primary">Save</button>
+        <button id="cook-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid-top">
+    <div class="card hero">
+      <svg class="gauge" viewBox="0 0 280 200" id="gauge"></svg>
+      <div class="big">
+        <div><span class="num" id="gtemp">--</span><span class="unit" id="unit">°F</span></div>
+        <div class="set" id="gset">Set --</div>
+      </div>
+      <div class="trend" id="trend"></div>
+      <div class="chips">
+        <div class="chip" id="c-fan"><i></i>Fan</div>
+        <div class="chip pulse" id="c-auger"><i></i>Auger</div>
+        <div class="chip pulse" id="c-igniter"><i></i>Igniter</div>
+        <div class="chip" id="c-light"><i></i>Light</div>
+        <div class="chip" id="c-prime"><i></i>Prime</div>
+      </div>
+    </div>
+    <div class="right">
+      <div class="errors" id="errors"></div>
+      <div class="card controls-card" id="controls-card">
+        <div class="sec-head">
+          <h2>Controls</h2>
+          <span class="ctl-note" id="ctl-note"></span>
+        </div>
+        <div class="ctl-row">
+          <div class="ctl-group">
+            <label for="ctl-temp">Grill set temp</label>
+            <div class="ctl-inline">
+              <select id="ctl-temp" class="ctl-select"></select>
+              <button id="ctl-temp-btn" class="primary">Set</button>
+            </div>
+          </div>
+          <div class="ctl-buttons">
+            <button id="ctl-prime-btn" class="ghost" hidden>Prime auger</button>
+            <button id="ctl-light-btn" class="ghost" hidden>Light</button>
+            <button id="ctl-off-btn" class="danger" hidden>Turn off grill</button>
+          </div>
+        </div>
+      </div>
+      <div class="tiles">
+        <div class="tile"><div class="k">Cook time</div><div class="v" id="t-cook">--</div><div class="h" id="t-cook-h">since power on</div></div>
+        <div class="tile"><div class="k">Preheat</div><div class="v" id="t-pre">--</div><div class="h" id="t-pre-h">power on → set temp</div></div>
+        <div class="tile"><div class="k">Peak temp</div><div class="v" id="t-peak">--</div><svg class="spark" id="s-peak"></svg><div class="h">this cook</div></div>
+        <div class="tile"><div class="k">Auger duty · 5 min</div><div class="v" id="t-d5">--</div><svg class="spark" id="s-d5"></svg></div>
+        <div class="tile"><div class="k">Auger duty · 15 min</div><div class="v" id="t-d15">--</div><svg class="spark" id="s-d15"></svg></div>
+        <div class="tile"><div class="k">Auger run time</div><div class="v" id="t-aon">--</div><div class="h">feeding pellets this cook</div></div>
+        <div class="tile"><div class="k">Holding accuracy</div><div class="v" id="t-hold">--</div><svg class="spark" id="s-hold"></svg><div class="h" id="t-hold-h">avg off set temp, last 15 min</div></div>
+        <div class="tile"><div class="k">Heat demand</div><div class="v" id="t-dem">--</div><svg class="spark" id="s-dem"></svg><div class="h" id="t-dem-h">learning your grill's normal pace</div></div>
+        <div class="tile"><div class="k">Time in zone</div><div class="v" id="t-zone">--</div><div class="h" id="t-zone-h">within ±10° since reaching set</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card chart-card">
+    <div class="chart-head">
+      <h2>Temperature</h2>
+      <select id="cook-select" class="cook-select" title="Select live or past cook">
+        <option value="">Live cook</option>
+      </select>
+      <button class="hdr-btn small" id="cook-edit-btn" hidden>Edit notes</button>
+      <div class="legend">
+        <span><i style="background:var(--ember)"></i>Grill</span>
+        <span><i style="background:var(--set)"></i>Set</span>
+        <span><i style="background:var(--p1)"></i>P1</span>
+        <span><i style="background:var(--p2)"></i>P2</span>
+        <span><i style="background:var(--ember2);height:8px;width:8px;opacity:.6"></i>Auger feeding</span>
+      </div>
+      <div class="ranges" id="ranges">
+        <button data-r="900">15m</button><button data-r="3600" class="sel">1h</button><button data-r="14400">4h</button><button data-r="0">All</button>
+      </div>
+    </div>
+    <div class="cook-meta" id="cook-meta" hidden></div>
+    <svg id="chart"></svg>
+  </div>
+
+  <div class="probes" id="probes"></div>
+
+  <div class="two">
+    <div class="card">
+      <div class="sec-head"><h2>Pellets &amp; rhythm</h2><div class="acts"><button id="btn-fill">Filled hopper</button><button id="btn-cal" class="ghost">Calibrate</button></div></div>
+      <div class="tiles">
+        <div class="tile"><div class="k">Hopper left</div><div class="v" id="h-left">--</div><div class="bar"><div id="b-hop"></div></div><div class="h" id="h-left-h">tap Filled hopper</div></div>
+        <div class="tile"><div class="k">Runs out in</div><div class="v" id="h-empty">--</div><div class="h" id="h-empty-h">at the current burn</div></div>
+        <div class="tile"><div class="k">Burn rate</div><div class="v" id="p-rate">--</div><svg class="spark" id="s-rate"></svg><div class="h">lb per hour, last 15 min</div></div>
+        <div class="tile"><div class="k">Pellets this cook</div><div class="v" id="p-cook">--</div><div class="h" id="p-cook-h">estimate</div></div>
+        <div class="tile"><div class="k">Auger rhythm</div><div class="v" id="r-rh">--</div><svg class="spark" id="s-rh"></svg><div class="h" id="r-rh-h">feed length / feed every</div></div>
+        <div class="tile"><div class="k">Lid opens</div><div class="v" id="l-count">--</div><div class="h" id="l-count-h">detected from temp drops</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="sec-head"><h2>Nerd stats</h2></div>
+      <div class="tiles">
+        <div class="tile"><div class="k">Wi-Fi signal</div><div class="v"><span id="n-rssi">--</span> <svg id="n-bars" width="22" height="16" viewBox="0 0 22 16"></svg></div><div class="h" id="n-rssi-h">scans every 10 min</div></div>
+        <div class="tile"><div class="k">Response time</div><div class="v" id="n-rtt">--</div><svg class="spark" id="s-rtt"></svg><div class="h" id="n-rtt-h">grill → this server</div></div>
+        <div class="tile"><div class="k">Link reliability</div><div class="v" id="n-rel">--</div><div class="h" id="n-rel-h">polls answered</div></div>
+        <div class="tile"><div class="k">Free memory</div><div class="v" id="n-ram">--</div><svg class="spark" id="s-ram"></svg><div class="h" id="n-ram-h">ESP32 RAM</div></div>
+        <div class="tile"><div class="k">Readings this cook</div><div class="v" id="n-reads">--</div><div class="h">status refreshes every 2 s</div></div>
+        <div class="tile"><div class="k">Module uptime</div><div class="v" id="t-up">--</div><div class="h">since Wi-Fi board last rebooted</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot" id="foot"></div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

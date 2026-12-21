@@ -1,5 +1,12 @@
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.venv/
 logs/
 settings.json
 settings.json.tmp
 __pycache__/
 *.pyc
+.pytest_cache/
