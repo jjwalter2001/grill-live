@@ -359,8 +359,6 @@ function render(){
   if(!state) return;
   const s = state.sample || {}, d = state.derived || {}, u = state.fahrenheit ? '°F' : '°C';
   const caps = state.capabilities || null;
-  const onPhone = matchMedia('(hover: none) and (pointer: coarse)').matches;
-  $('phone-btn').hidden = !state.phoneUrl || onPhone;
   const freshWindow = Math.max(10, (state.pollInterval || 2) * 2.5 + 5);
   const fresh = state.now - state.lastOk < freshWindow;
   $('dot').className = 'dot ' + (fresh ? 'on' : 'off');
@@ -758,17 +756,11 @@ document.addEventListener('click', e => { if(!e.target.closest('.theme-wrap')) $
 systemLight.addEventListener('change', () => { if(themeChoice === 'auto') applyTheme('auto'); });
 applyTheme(themeChoice);
 
-$('phone-btn').addEventListener('click', () => {
-  $('phone-qr').src = '/phone.svg';
-  $('phone-url').textContent = state.phoneUrl;
-  $('phone-modal').hidden = false;
-});
 const closeAllModals = () => {
-  for(const id of ['phone-modal', 'alerts-modal', 'poweroff-modal', 'cook-modal']) $(id).hidden = true;
+  for(const id of ['alerts-modal', 'poweroff-modal', 'cook-modal']) $(id).hidden = true;
   $('theme-menu').hidden = true;
 };
-$('phone-close').addEventListener('click', () => { $('phone-modal').hidden = true; });
-for(const id of ['phone-modal', 'alerts-modal', 'poweroff-modal', 'cook-modal']){
+for(const id of ['alerts-modal', 'poweroff-modal', 'cook-modal']){
   $(id).addEventListener('click', e => { if(e.target === $(id)) $(id).hidden = true; });
 }
 document.addEventListener('keydown', e => { if(e.key === 'Escape') closeAllModals(); });

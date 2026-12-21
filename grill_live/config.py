@@ -4,22 +4,9 @@ from __future__ import annotations
 
 import argparse
 import os
-import socket
 from dataclasses import dataclass
 
 from dotenv import load_dotenv
-
-
-def lan_ip() -> str | None:
-    """Return this host's LAN IP address using a non-transmitting UDP connect."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("10.255.255.255", 1))
-        return s.getsockname()[0]
-    except OSError:
-        return None
-    finally:
-        s.close()
 
 
 def _bool_env(name: str, default: bool = False) -> bool:
@@ -50,7 +37,6 @@ class AppConfig:
     allow_unauthenticated_lan: bool = False
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
-    phone_url: str | None = None
 
     @property
     def is_local_only(self) -> bool:
@@ -107,12 +93,6 @@ class AppConfig:
         db_path = args.db or (":memory:" if demo else os.environ.get("GRILL_DB_PATH", "data/grill_live.db"))
         board = args.board or (os.environ.get("GRILL_BOARD") or None)
 
-        phone_url: str | None = None
-        if host not in ("127.0.0.1", "localhost"):
-            ip = lan_ip() if host == "0.0.0.0" else host
-            if ip:
-                phone_url = f"http://{ip}:{port}"
-
         return cls(
             grill_host=args.grill or os.environ.get("GRILL_HOST", ""),
             model=args.model or os.environ.get("GRILL_MODEL", "PB850PS2"),
@@ -133,5 +113,4 @@ class AppConfig:
             allow_unauthenticated_lan=_bool_env("ALLOW_UNAUTHENTICATED_LAN", False),
             telegram_bot_token=os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.environ.get("TELEGRAM_CHAT_ID", "").strip(),
-            phone_url=phone_url,
         )

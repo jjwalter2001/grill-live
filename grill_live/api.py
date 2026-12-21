@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from grill_live import __version__, qr
+from grill_live import __version__
 from grill_live.alerts import TelegramNotifier
 from grill_live.auth import SESSION_COOKIE, SESSION_TTL_SECONDS, make_session_cookie, verify_auth, verify_csrf
 from grill_live.config import AppConfig
@@ -135,13 +135,6 @@ def create_app(
     @app.get("/")
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8")
-
-    @app.get("/phone.svg")
-    async def phone_qr() -> Response:
-        url = app.state.config.phone_url
-        if not url:
-            raise HTTPException(status_code=404, detail="Phone URL not available in local-only mode")
-        return Response(qr.to_svg(url), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/auth/login")
     async def login(body: LoginRequest, request: Request, response: Response) -> dict[str, Any]:

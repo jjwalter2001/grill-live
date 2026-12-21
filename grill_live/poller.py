@@ -287,7 +287,6 @@ class GrillPoller:
             "lastOk": self.latest.get("lastOk", 0.0),
             "now": now,
             "demo": self.config.demo,
-            "phoneUrl": self.config.phone_url,
             "activeCookId": self.storage.active_cook_id,
             "idle": self.is_idle(),
             "cooling": self.is_cooling(),
