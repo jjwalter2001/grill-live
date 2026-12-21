@@ -361,9 +361,20 @@ function render(){
   const caps = state.capabilities || null;
   const onPhone = matchMedia('(hover: none) and (pointer: coarse)').matches;
   $('phone-btn').hidden = !state.phoneUrl || onPhone;
-  const fresh = state.now - state.lastOk < 10;
+  const freshWindow = Math.max(10, (state.pollInterval || 2) * 2.5 + 5);
+  const fresh = state.now - state.lastOk < freshWindow;
   $('dot').className = 'dot ' + (fresh ? 'on' : 'off');
-  $('livetxt').textContent = fresh ? (state.demo ? 'Demo · simulated cook' : s.on ? 'Live · grill on' : 'Live · grill off') : (state.error ? 'Grill not answering' : 'Waiting…');
+  $('livetxt').textContent = fresh
+    ? (state.demo
+      ? 'Demo · simulated cook'
+      : s.on
+        ? 'Live · grill on'
+        : state.cooling
+          ? 'Live · cooling down'
+          : state.idle
+            ? `Standby · idle (${Math.round(state.pollInterval || 30)}s poll)`
+            : 'Live · grill off')
+    : (state.error ? 'Grill not answering' : 'Waiting…');
   if(state.info){
     $('devname').textContent = state.info.id || state.info.model || 'Pit Boss';
     $('t-up').textContent = dur(state.info.uptime);

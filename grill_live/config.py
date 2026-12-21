@@ -38,6 +38,8 @@ class AppConfig:
     host: str = "0.0.0.0"
     local_only: bool = False
     interval: float = 2.0
+    idle_interval: float = 30.0
+    idle_temp_f: int = 100
     wifi_scan_every: int = 600
     demo: bool = False
     db_path: str = "data/grill_live.db"
@@ -81,6 +83,8 @@ class AppConfig:
         ap.add_argument("--host", default=None, help="bind host address")
         ap.add_argument("--local-only", action="store_true", help="bind to 127.0.0.1 only")
         ap.add_argument("--interval", type=float, default=None, help="poll interval in seconds (default: 2.0)")
+        ap.add_argument("--idle-interval", type=float, default=None, help="idle poll interval in seconds (default: 30.0)")
+        ap.add_argument("--idle-temp", type=int, default=None, help="cool-down temp threshold in F before idle backoff (default: 100)")
         ap.add_argument("--no-wifi-scan", action="store_true", help="disable 10-minute Wi-Fi signal scans")
         ap.add_argument("--demo", action="store_true", help="run simulated PB850PS2 cook in memory")
         ap.add_argument("--db", default=None, help="path to SQLite database file")
@@ -92,6 +96,13 @@ class AppConfig:
         host = args.host or ("127.0.0.1" if local_only else os.environ.get("GRILL_BIND_HOST", "0.0.0.0"))
         interval = args.interval if args.interval is not None else float(os.environ.get("POLL_INTERVAL", "2.0"))
         interval = max(1.0, interval)
+        idle_interval = (
+            args.idle_interval
+            if args.idle_interval is not None
+            else float(os.environ.get("IDLE_POLL_INTERVAL", "30.0"))
+        )
+        idle_interval = max(5.0, idle_interval)
+        idle_temp_f = args.idle_temp if args.idle_temp is not None else int(os.environ.get("IDLE_TEMP_F", "100"))
         wifi_scan_every = 0 if args.no_wifi_scan else int(os.environ.get("WIFI_SCAN_INTERVAL", "600"))
         db_path = args.db or (":memory:" if demo else os.environ.get("GRILL_DB_PATH", "data/grill_live.db"))
         board = args.board or (os.environ.get("GRILL_BOARD") or None)
@@ -110,6 +121,8 @@ class AppConfig:
             host=host,
             local_only=local_only,
             interval=interval,
+            idle_interval=idle_interval,
+            idle_temp_f=idle_temp_f,
             wifi_scan_every=wifi_scan_every,
             demo=demo,
             db_path=db_path,

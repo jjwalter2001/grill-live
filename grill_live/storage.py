@@ -140,6 +140,7 @@ class Storage:
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._active_cook_id: int | None = None
+        self._last_closed_cook_id: int | None = None
         self._consecutive_off = 0
         self.init_db()
 
@@ -228,14 +229,23 @@ class Storage:
         model: str | None = None,
         board: str | None = None,
         lb_per_auger_hour: float = 4.0,
+        cooling: bool = False,
     ) -> int | None:
-        """Persist a reading and manage active cook open/resume/close transitions."""
+        """Persist a reading and manage active cook open/resume/close transitions.
+
+        When ``is_on`` is False and no cook is open:
+        - If ``cooling`` is True, store the reading under ``_last_closed_cook_id``
+          (or ``None`` if restarted mid-cooldown) so the cool-down curve is preserved
+          without reopening the cook's ``ended_at``.
+        - If ``cooling`` is False (cold idle), skip inserting the reading.
+        """
         ts = float(row["t"])
         is_on = bool(row.get("on"))
         with self._lock:
             cook_id = self._active_cook_id
             if is_on:
                 self._consecutive_off = 0
+                self._last_closed_cook_id = None
                 if cook_id is not None:
                     last_row = self._conn.execute(
                         "SELECT MAX(ts) AS last_ts FROM readings WHERE cook_id = ?",
@@ -258,9 +268,17 @@ class Storage:
                     if self._consecutive_off >= OFF_SAMPLES_TO_CLOSE:
                         self._insert_reading_row(cook_id, row)
                         self._close_cook(cook_id, ts, lb_per_auger_hour)
+                        self._last_closed_cook_id = cook_id
                         self._active_cook_id = None
                         self._consecutive_off = 0
                         return cook_id
+                elif cooling:
+                    cook_id = self._last_closed_cook_id
+                    self._insert_reading_row(cook_id, row)
+                    self._conn.commit()
+                    return cook_id
+                else:
+                    return None
             self._insert_reading_row(cook_id, row)
             if cook_id is not None and row.get("grill") is not None:
                 self._conn.execute(

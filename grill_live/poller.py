@@ -58,7 +58,36 @@ class GrillPoller:
         self._last_info = 0.0
         self._last_targets = 0.0
         self._last_auger_save = 0.0
+        self._consecutive_fail = 0
         self._scan = {"pending": False, "last": 0.0}
+
+    def idle_threshold(self, fahrenheit: bool | None = None) -> float:
+        is_f = bool(self.latest.get("fahrenheit", True)) if fahrenheit is None else fahrenheit
+        if is_f:
+            return float(self.config.idle_temp_f)
+        return round((self.config.idle_temp_f - 32.0) * 5.0 / 9.0, 1)
+
+    def is_cooling(self, sample: dict[str, Any] | None = None) -> bool:
+        s = sample if sample is not None else self.latest.get("sample")
+        if not s or s.get("on"):
+            return False
+        if bool(s.get("fan")):
+            return True
+        g = s.get("grill")
+        if g is not None:
+            return float(g) >= self.idle_threshold(bool(s.get("fahrenheit", True)))
+        return False
+
+    def is_idle(self, sample: dict[str, Any] | None = None) -> bool:
+        s = sample if sample is not None else self.latest.get("sample")
+        return s is not None and not s.get("on") and not self.is_cooling(s)
+
+    def current_interval(self) -> float:
+        if self.is_idle():
+            return self.config.idle_interval
+        if not (self.latest.get("sample") or {}).get("on") and self._consecutive_fail >= 3:
+            return self.config.idle_interval
+        return self.config.interval
 
     def start(self) -> None:
         if self._task is None:
@@ -80,14 +109,16 @@ class GrillPoller:
             started = time.time()
             try:
                 await self.poll_once(now=started)
+                self._consecutive_fail = 0
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                self._consecutive_fail += 1
                 self.link["fail"] += 1
                 self.latest["error"] = f"{type(exc).__name__}: {exc}"
                 logger.warning("Poll error: %s", self.latest["error"])
             elapsed = time.time() - started
-            wait = max(0.2, self.config.interval - elapsed)
+            wait = max(0.2, self.current_interval() - elapsed)
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=wait)
             except TimeoutError:
@@ -100,7 +131,8 @@ class GrillPoller:
             return
 
         async with self._rpc_lock:
-            if now - self._last_info > 30 or self.latest["info"] is None:
+            info_interval = 300 if self.is_idle() else 30
+            if now - self._last_info > info_interval or self.latest["info"] is None:
                 info = await self.client.get_info()
                 self.latest["info"] = info
                 if info.get("ram_free") is not None:
@@ -123,7 +155,8 @@ class GrillPoller:
                     self.probe_targets = targets
                 self._last_targets = now
 
-            await self._wifi_step(now)
+            if not self.is_idle():
+                await self._wifi_step(now)
 
     def _ingest(self, state: dict[str, Any], now: float) -> None:
         if self._prev_sample is not None:
@@ -144,17 +177,24 @@ class GrillPoller:
                 self.storage.set_setting("augerTotal", self.settings["augerTotal"])
                 self._last_auger_save = now
 
-        info = self.latest.get("info") or {}
-        cook_id = self.storage.record_reading(
-            row,
-            model=info.get("model") or self.config.model,
-            board=info.get("board") or self.config.board,
-            lb_per_auger_hour=float(self.settings.get("lbPerAugerHour", 4.0)),
-        )
-        row["cookId"] = cook_id
-        self.samples.append(row)
-        if len(self.samples) > 30000:
-            del self.samples[:5000]
+        cooling = self.is_cooling(row)
+        should_record = bool(row.get("on")) or cooling or self.storage.active_cook_id is not None
+        cook_id: int | None = None
+        if should_record:
+            info = self.latest.get("info") or {}
+            cook_id = self.storage.record_reading(
+                row,
+                model=info.get("model") or self.config.model,
+                board=info.get("board") or self.config.board,
+                lb_per_auger_hour=float(self.settings.get("lbPerAugerHour", 4.0)),
+                cooling=cooling,
+            )
+            row["cookId"] = cook_id
+            self.samples.append(row)
+            if len(self.samples) > 30000:
+                del self.samples[:5000]
+        else:
+            row["cookId"] = None
 
         self.latest.update(
             sample=row,
@@ -249,6 +289,9 @@ class GrillPoller:
             "demo": self.config.demo,
             "phoneUrl": self.config.phone_url,
             "activeCookId": self.storage.active_cook_id,
+            "idle": self.is_idle(),
+            "cooling": self.is_cooling(),
+            "pollInterval": self.current_interval(),
             "derived": self.current_derived(now=now),
             "series": {
                 "rtt": [round(x) for x in self.link["rtt"]],

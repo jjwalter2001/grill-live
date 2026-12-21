@@ -43,6 +43,7 @@ uv run python server.py --demo   # thin shim calling grill_live.cli:main
   one cycle. `PytbossGrillClient.get_state()` returns `None` on empty payloads so the
   poller preserves the last good state.
 - Do not poll the grill simultaneously with `ha-pitboss` over local HTTP at short intervals.
+- Idle backoff: after the grill turns off, polling stays at `POLL_INTERVAL` (2 s) and keeps recording the cool-down curve under the just-closed cook while the fan is running or grill temp is at/above `IDLE_TEMP_F` (100°F / 37.8°C). Once cold and idle, polling backs off to `IDLE_POLL_INTERVAL` (30 s), Wi-Fi scans pause, and idle SQLite writes stop until the grill turns back on.
 - ESP32 `uptime` reflects power-on/standby time, NOT cook start time. Cook start and
   preheat are tracked solely from observed readings and SQLite cook sessions.
 
