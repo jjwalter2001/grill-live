@@ -122,7 +122,7 @@ def decode(state, board):
     if len(p) >= board["tlen"] and p[1] == 0x0C:
         for key, i in board["temps"].items():
             v = temp(p, i)
-            out[key] = (v or None) if key.endswith("Target") else v
+            out[key] = (v or None) if (key.endswith("Target") or key in ("p1", "p2", "p3", "p4")) else v
         out["fahrenheit"] = p[board["fahrenheit"]] == 1
     s = parts_of(state.get("sc_11"))
     if len(s) >= board["slen"] and s[1] == 0x0B:
@@ -193,9 +193,19 @@ def load_today():
             samples.append(row)
 
 
-def is_grill(info):
+def board_id_of(info):
     app = str(info.get("app", ""))
-    return app[:2] in ("PB", "LB", "LF")
+    if app in BOARDS or app[:2] in ("PB", "LB", "LF"):
+        return app
+    prefix = str(info.get("id", "")).split("-", 1)[0]
+    if prefix in BOARDS or prefix[:2] in ("PB", "LB", "LF"):
+        return prefix
+    return app or "?"
+
+
+def is_grill(info):
+    bid = board_id_of(info)
+    return bid in BOARDS or bid[:2] in ("PB", "LB", "LF")
 
 
 def lan_ip():
@@ -246,8 +256,6 @@ def ingest(d, now, last, prev):
     row["t"] = round(now, 1)
     row["errors"] = last.get("errors", [])
     with lock:
-        if row.get("on") is False:
-            settings["cookBoot"] = None
         if prev and prev.get("auger") and row["t"] - prev["t"] < 15:
             settings["augerTotal"] += row["t"] - prev["t"]
         samples.append(row)
@@ -260,7 +268,7 @@ def ingest(d, now, last, prev):
 
 def read_info(grill, now):
     info = rpc(grill, "Sys.GetInfo")
-    board_id = str(info.get("app", "?"))
+    board_id = board_id_of(info)
     with lock:
         latest["info"] = {k: info.get(k) for k in ("fw_id", "mg_version", "uptime", "ram_free",
                                                    "ram_min_free", "ram_size", "arch")}
@@ -272,9 +280,6 @@ def read_info(grill, now):
             latest["info"]["pbFirmware"] = rpc(grill, "PB.GetFirmwareVersion").get("firmwareVersion")
         except Exception:
             latest["info"]["pbFirmware"] = None
-        boot = now - (info.get("uptime") or 0)
-        if (latest.get("sample") or {}).get("on"):
-            settings["cookBoot"] = min(settings.get("cookBoot") or boot, boot)
     if not cfg["board"]:
         cfg["board"] = BOARDS.get(board_id, _A)
 
@@ -406,7 +411,7 @@ def start_demo():
     now = time.time()
     sim = SimGrill(now - 9000)
     cfg.update(demo=True, persist=False, board=_A)
-    settings.update(cookBoot=sim.start, hopper=None, apNames={"02:00:00:00:00:01": "patio access point"})
+    settings.update(hopper=None, apNames={"02:00:00:00:00:01": "patio access point"})
     last, prev, t = {}, None, sim.start
     while t < now - 2:
         sim.step_to(t)
@@ -525,10 +530,6 @@ def derived():
             break
         start = r["t"]
     cook = [r for r in rows if start and r["t"] >= start]
-    # the Wi-Fi module powers up with the grill, so its boot time is the real start
-    # when our history begins mid-cook
-    if start and start == rows[0]["t"] and settings.get("cookBoot"):
-        start = min(start, settings["cookBoot"])
     win = lambda sec: [r for r in rows if r["t"] >= now - sec]
     duty = lambda rs: round(100 * sum(1 for r in rs if r.get("auger")) / len(rs)) if rs else None
 
@@ -635,9 +636,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, qr.to_svg(cfg["phoneUrl"]), "image/svg+xml")
         if path == "/api/history":
             since = 0.0
-            for kv in query.split("&"):
-                if kv.startswith("since="):
-                    since = float(kv[6:] or 0)
+            try:
+                for kv in query.split("&"):
+                    if kv.startswith("since="):
+                        since = float(kv[6:] or 0)
+            except ValueError:
+                return self.send(400, json.dumps({"error": "invalid since parameter"}), "application/json")
             with lock:
                 rows = [r for r in samples if r["t"] > since]
             return self.send(200, json.dumps(rows), "application/json")
@@ -653,7 +657,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/api/settings":
             return self.send(404, "not found", "text/plain")
         try:
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length < 0 or length > 4096:
+                return self.send(413, json.dumps({"error": "request body too large"}), "application/json")
+            body = json.loads(self.rfile.read(length) or b"{}")
             with lock:
                 if "hopperLbs" in body:
                     lbs = float(body["hopperLbs"])

@@ -237,7 +237,7 @@ header .sub{color:var(--dim);font-size:13px}
         <div class="tile"><div class="k">Link reliability</div><div class="v" id="n-rel">--</div><div class="h" id="n-rel-h">polls answered</div></div>
         <div class="tile"><div class="k">Free memory</div><div class="v" id="n-ram">--</div><svg class="spark" id="s-ram"></svg><div class="h" id="n-ram-h">ESP32 RAM</div></div>
         <div class="tile"><div class="k">Readings this cook</div><div class="v" id="n-reads">--</div><div class="h">status refreshes every 4 s</div></div>
-        <div class="tile"><div class="k">Module uptime</div><div class="v" id="t-up">--</div><div class="h">Wi-Fi board boots with the grill</div></div>
+        <div class="tile"><div class="k">Module uptime</div><div class="v" id="t-up">--</div><div class="h">since Wi-Fi board last rebooted</div></div>
       </div>
     </div>
   </div>
@@ -438,7 +438,22 @@ function render(){
   if(state.info){
     $('devname').textContent = state.info.id || 'Pit Boss';
     $('t-up').textContent = dur(state.info.uptime);
-    $('foot').innerHTML = `<span><b>Wi-Fi firmware</b> ${state.info.pbFirmware} (${state.info.fw_id})</span><span><b>Control board</b> ${state.info.board}${state.info.known ? (state.info.tested ? '' : ' (untested, see /api/raw)') : ' (unknown board, see /api/raw)'}</span><span><b>Mongoose OS</b> ${state.info.mg_version}</span><span><b>Chip</b> ${state.info.arch}</span><span><b>Network</b> ${state.info.ssid}</span>`;
+    const foot = $('foot');
+    foot.textContent = '';
+    const boardNote = state.info.known ? (state.info.tested ? '' : ' (untested, see /api/raw)') : ' (unknown board, see /api/raw)';
+    for(const [label, val] of [
+      ['Wi-Fi firmware', `${state.info.pbFirmware} (${state.info.fw_id})`],
+      ['Control board', `${state.info.board}${boardNote}`],
+      ['Mongoose OS', state.info.mg_version],
+      ['Chip', state.info.arch],
+      ['Network', state.info.ssid],
+    ]){
+      const span = document.createElement('span');
+      const b = document.createElement('b');
+      b.textContent = label;
+      span.append(b, ' ' + (val ?? ''));
+      foot.appendChild(span);
+    }
   }
   $('unit').textContent = u;
   $('gtemp').textContent = s.grill ?? '--';

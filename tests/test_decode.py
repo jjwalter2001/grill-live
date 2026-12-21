@@ -12,6 +12,12 @@ PBA_STATE = {
     "sc_11": "FE0B000000000000090600090600090600090600090600030008020100000000000000000001000100000100000000FF",
 }
 
+# Captured from a Lowe's Pit Boss (PBL board) reporting app="Lowes", heating toward 180°F with no probes plugged in.
+PBL_LOWES_STATE = {
+    "sc_12": "FE0C00050009060009060000000000000000080201080000080201FF",
+    "sc_11": "FE0B000500090600090600000000000000000806000806020100000000000000000001010100000100000000FF",
+}
+
 
 class DecodeTest(unittest.TestCase):
     def test_real_pba_frames(self):
@@ -43,6 +49,26 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(server.decode({"sc_11": "", "sc_12": "FE0C01FF"}, board), {})
         self.assertEqual(server.decode({"sc_12": "not hex"}, board), {})
 
+    def test_real_pbl_lowes_frames(self):
+        info = {"id": "PBL-943CC6886E94", "app": "Lowes"}
+        self.assertEqual(server.board_id_of(info), "PBL")
+        self.assertTrue(server.is_grill(info))
+        d = server.decode(PBL_LOWES_STATE, server.BOARDS["PBL"])
+        self.assertEqual(d["set"], 180)
+        self.assertEqual(d["grill"], 82)
+        self.assertIsNone(d["p1"])
+        self.assertIsNone(d["p2"])
+        self.assertIsNone(d["p3"])
+        self.assertIsNone(d["p4"])
+        self.assertEqual(d["p1Target"], 50)
+        self.assertTrue(d["on"])
+        self.assertTrue(d["fan"])
+        self.assertTrue(d["auger"])
+        self.assertTrue(d["igniter"])
+        self.assertFalse(d["light"])
+        self.assertFalse(d["prime"])
+        self.assertEqual(d["errors"], [])
+
 
 class StatsTest(unittest.TestCase):
     def test_lid_event_detected_and_setpoint_change_ignored(self):
@@ -54,6 +80,23 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["drop"], 25)
         self.assertIsNone(open_now)
+
+    def test_cook_start_ignores_esp32_uptime(self):
+        old_samples = list(server.samples)
+        old_settings = dict(server.settings)
+        try:
+            server.samples.clear()
+            server.samples.extend([
+                {"t": 5000.0, "on": True, "grill": 120, "set": 180, "auger": True},
+                {"t": 5002.0, "on": True, "grill": 122, "set": 180, "auger": True},
+            ])
+            server.settings["cookBoot"] = 1000.0
+            self.assertEqual(server.derived()["cookStart"], 5000.0)
+        finally:
+            server.samples.clear()
+            server.samples.extend(old_samples)
+            server.settings.clear()
+            server.settings.update(old_settings)
 
 
 class HeatDemandTest(unittest.TestCase):
