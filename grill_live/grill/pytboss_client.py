@@ -48,31 +48,40 @@ def _sanitize_temp(val: Any) -> int | None:
     return iv if iv >= 0 else None
 
 
+_TEMP_KEYS = ("grillTemp", "grillSetTemp", "smokerActTemp", "isFahrenheit", "p1Temp", "p1Target")
+
+
 def normalize_pytboss_state(raw: dict[str, Any], meat_probes: int) -> dict[str, Any] | None:
-    """Convert a pytboss StateDict into grill-live's canonical reading dict."""
+    """Convert a pytboss StateDict into grill-live's canonical reading dict.
+
+    Handles partial frames (e.g. sc_12 temperature frame arriving before sc_11
+    status frame after an MCU command) by only populating keys whose source
+    frame is present in ``raw``.
+    """
     if not raw:
         return None
-    errors = [label for key, label in _ERROR_MAP if bool(raw.get(key))]
-    out: dict[str, Any] = {
-        "on": bool(raw.get("moduleIsOn")),
-        "grill": _sanitize_temp(raw.get("grillTemp")),
-        "set": _sanitize_temp(raw.get("grillSetTemp")),
-        "smoker": _sanitize_temp(raw.get("smokerActTemp")),
-        "p1": _sanitize_probe(raw.get("p1Temp")) if meat_probes >= 1 else None,
-        "p2": _sanitize_probe(raw.get("p2Temp")) if meat_probes >= 2 else None,
-        "p3": _sanitize_probe(raw.get("p3Temp")) if meat_probes >= 3 else None,
-        "p4": _sanitize_probe(raw.get("p4Temp")) if meat_probes >= 4 else None,
-        "p1Target": _sanitize_probe(raw.get("p1Target")) if meat_probes >= 1 else None,
-        "p2Target": _sanitize_probe(raw.get("p2Target")) if meat_probes >= 2 else None,
-        "fan": bool(raw.get("fanState")),
-        "auger": bool(raw.get("motorState")),
-        "igniter": bool(raw.get("hotState")),
-        "light": bool(raw.get("lightState")),
-        "prime": bool(raw.get("primeState")),
-        "fahrenheit": bool(raw.get("isFahrenheit", True)),
-        "errors": errors,
-    }
-    return out
+    out: dict[str, Any] = {}
+    if any(k in raw for k in _TEMP_KEYS):
+        out["grill"] = _sanitize_temp(raw.get("grillTemp"))
+        out["set"] = _sanitize_temp(raw.get("grillSetTemp"))
+        out["smoker"] = _sanitize_temp(raw.get("smokerActTemp"))
+        out["p1"] = _sanitize_probe(raw.get("p1Temp")) if meat_probes >= 1 else None
+        out["p2"] = _sanitize_probe(raw.get("p2Temp")) if meat_probes >= 2 else None
+        out["p3"] = _sanitize_probe(raw.get("p3Temp")) if meat_probes >= 3 else None
+        out["p4"] = _sanitize_probe(raw.get("p4Temp")) if meat_probes >= 4 else None
+        out["p1Target"] = _sanitize_probe(raw.get("p1Target")) if meat_probes >= 1 else None
+        out["p2Target"] = _sanitize_probe(raw.get("p2Target")) if meat_probes >= 2 else None
+        if "isFahrenheit" in raw:
+            out["fahrenheit"] = bool(raw.get("isFahrenheit"))
+    if "moduleIsOn" in raw:
+        out["on"] = bool(raw.get("moduleIsOn"))
+        out["fan"] = bool(raw.get("fanState"))
+        out["auger"] = bool(raw.get("motorState"))
+        out["igniter"] = bool(raw.get("hotState"))
+        out["light"] = bool(raw.get("lightState"))
+        out["prime"] = bool(raw.get("primeState"))
+        out["errors"] = [label for key, label in _ERROR_MAP if bool(raw.get(key))]
+    return out or None
 
 
 class PytbossGrillClient:
@@ -132,7 +141,7 @@ class PytbossGrillClient:
         self.last_raw = dict(raw)
         caps = self.capabilities(fahrenheit=bool(raw.get("isFahrenheit", self._last_fahrenheit)))
         norm = normalize_pytboss_state(self.last_raw, meat_probes=caps.meat_probes)
-        if norm is not None:
+        if norm is not None and "fahrenheit" in norm:
             self._last_fahrenheit = norm["fahrenheit"]
         return norm
 

@@ -119,3 +119,57 @@ async def test_control_validation_and_forwarding():
     await client.set_primer_motor(True)
     await client.set_primer_motor(False)
     await client.turn_grill_off()
+
+
+async def test_partial_sc12_and_sc11_frames_do_not_zero_missing_fields():
+    conn = FakeConn({"sc_11": "", "sc_12": PBL_LOWES_STATE["sc_12"]})
+    client = PytbossGrillClient("192.168.86.50", model="PB850PS2", conn=conn)
+    await client.start()
+
+    st12 = await client.get_state()
+    assert st12 is not None
+    assert st12["set"] == 180
+    assert st12["grill"] == 82
+    assert "on" not in st12
+    assert "fan" not in st12
+    assert "auger" not in st12
+
+    conn.state_resp = {"sc_11": PBL_LOWES_STATE["sc_11"], "sc_12": ""}
+    st11 = await client.get_state()
+    assert st11 is not None
+    assert st11["on"] is True
+    assert st11["fan"] is True
+    assert "grill" not in st11
+    assert "set" not in st11
+
+
+async def test_poller_preserves_on_state_across_partial_sc12_frame():
+    from grill_live.config import AppConfig
+    from grill_live.poller import GrillPoller
+    from grill_live.storage import Storage
+
+    # sc_12 with grillSetTemp=190 (01 09 00) and grillTemp=082 (00 08 02)
+    sc12_190 = "FE0C00050009060009060000000000000000080201090000080201FF"
+    conn = FakeConn(PBL_LOWES_STATE)
+    client = PytbossGrillClient("192.168.86.50", model="PB850PS2", conn=conn)
+    await client.start()
+    cfg = AppConfig(grill_host="192.168.86.50", model="PB850PS2", local_only=True, wifi_scan_every=0, db_path=":memory:")
+    storage = Storage(":memory:")
+    try:
+        poller = GrillPoller(cfg, client, storage)
+        await poller.poll_once(now=1000.0)
+        assert poller.latest["sample"]["on"] is True
+        assert poller.latest["sample"]["set"] == 180
+
+        # Simulate post-command partial sc_12-only frame (sc_11 still blank)
+        conn.state_resp = {"sc_11": "", "sc_12": sc12_190}
+        await poller.poll_once(now=1002.0)
+        assert poller.latest["sample"]["on"] is True
+        assert poller.latest["sample"]["set"] == 190
+        assert poller.latest["sample"]["fan"] is True
+
+        # Follow-up write succeeds instead of falsely raising "grill is off"
+        applied = await poller.set_grill_temp(180, actor="local")
+        assert applied == 180
+    finally:
+        storage.close()

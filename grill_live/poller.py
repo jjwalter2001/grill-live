@@ -126,7 +126,16 @@ class GrillPoller:
             await self._wifi_step(now)
 
     def _ingest(self, state: dict[str, Any], now: float) -> None:
-        row = dict(state)
+        if self._prev_sample is not None:
+            row = {k: v for k, v in self._prev_sample.items() if k not in ("t", "cookId")}
+            row.update(state)
+        else:
+            if "on" not in state:
+                # Wait for an initial frame with status fields before creating a cook or ingesting.
+                return
+            row = dict(state)
+        row.setdefault("errors", [])
+        row.setdefault("fahrenheit", True)
         row["t"] = round(now, 1)
         prev = self._prev_sample
         if prev and prev.get("auger") and 0 < (row["t"] - prev["t"]) < 15:
