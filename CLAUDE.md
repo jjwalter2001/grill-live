@@ -47,6 +47,14 @@ uv run python server.py --demo   # thin shim calling grill_live.cli:main
 - ESP32 `uptime` reflects power-on/standby time, NOT cook start time. Cook start and
   preheat are tracked solely from observed readings and SQLite cook sessions.
 
+## Flameout Alert
+
+- Fires when the grill sits `flameoutDrop` (25°F) below its reference temp for `flameoutMinutes` (5).
+- After a set point change the reference is the last set point actually reached (`heldSet`), until the
+  new one is reached or `flameoutWarmupMinutes` (30) pass. The grill climbs slowly: on 2026-12-23 it was
+  still at 251°F seven minutes after a 250 to 300 raise.
+- Each alert key is sent once per cook, so a second flameout in the same cook is silent.
+
 ## Deployment Notes (`wnas2`)
 
 - The grill lives on the Google Wifi subnet (`192.168.86.0/24`). Deploy on `wnas2`,

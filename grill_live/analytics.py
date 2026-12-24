@@ -83,6 +83,22 @@ def lid_events(
     return events, ev
 
 
+def setpoint_progress(cook: list[dict[str, Any]], tol: float) -> dict[str, Any]:
+    """Track when the set point last changed and the last set point the grill actually reached."""
+    changed_at: float | None = None
+    held: int | None = None
+    prev_set: int | None = None
+    for r in cook:
+        g, s = r.get("grill"), r.get("set")
+        if g is None or not s:
+            continue
+        if s != prev_set:
+            changed_at, prev_set = r["t"], s
+        if g >= s - tol:
+            held = s
+    return {"heldSet": held, "setChangedAt": changed_at}
+
+
 def heat_demand(cook: list[dict[str, Any]], now: float) -> dict[str, Any] | None:
     """Compare recent auger duty with its median holding pace at the current set point."""
     cur = cook[-1] if cook else {}
@@ -181,6 +197,7 @@ def compute_derived(
             reached = r["t"]
             break
     out["reachedAt"] = reached
+    out.update(setpoint_progress(cook, tol=preheat_tol))
     first = next((r for r in cook if r.get("grill") is not None and r.get("set")), None)
     if reached is not None and start is not None and first and first["grill"] < first["set"] - preheat_tol:
         out["preheatSeconds"] = round(reached - start)

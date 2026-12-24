@@ -21,6 +21,7 @@ DEFAULT_ALERT_CONFIG: dict[str, Any] = {
     "flameout": True,
     "flameoutDrop": 25,
     "flameoutMinutes": 5,
+    "flameoutWarmupMinutes": 30,
     "cookDone": True,
 }
 
@@ -36,6 +37,18 @@ def _fmt_dur(seconds: float | None) -> str:
     if m:
         return f"{m}m {sec:02d}s"
     return f"{sec}s"
+
+
+def _flameout_reference(set_temp: float, derived: dict[str, Any], warmup_secs: float, now: float) -> float:
+    """Temperature the grill should be holding right now.
+
+    While warming up to a raised set point, that is the last set point it actually
+    reached, so a fire that dies mid-ramp is still caught.
+    """
+    held, changed_at = derived.get("heldSet"), derived.get("setChangedAt")
+    if held is None or changed_at is None or now - changed_at >= warmup_secs:
+        return set_temp
+    return min(held, set_temp)
 
 
 def evaluate_alerts(
@@ -108,7 +121,7 @@ def evaluate_alerts(
                 f"Low pellet hopper: approximately {left:.1f} lb remaining.",
             )
 
-    # 5. Sustained flameout after reaching set temp
+    # 5. Sustained flameout after preheat, allowing for warm-up to a raised set point
     new_flameout_since: float | None = None
     if cfg.get("flameout") and sample.get("on") and derived.get("reachedAt") is not None:
         g, s = sample.get("grill"), sample.get("set")
@@ -116,7 +129,8 @@ def evaluate_alerts(
         if not fahrenheit:
             drop = drop / 1.8
         hold_secs = float(cfg.get("flameoutMinutes", 5)) * 60.0
-        if g is not None and s and g <= s - drop:
+        warmup_secs = float(cfg.get("flameoutWarmupMinutes", 30)) * 60.0
+        if g is not None and s and g <= _flameout_reference(s, derived, warmup_secs, now) - drop:
             new_flameout_since = flameout_since if flameout_since is not None else now
             if now - new_flameout_since >= hold_secs:
                 emit(

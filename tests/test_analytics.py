@@ -1,6 +1,6 @@
 """Unit tests for pure cook analytics."""
 
-from grill_live.analytics import compute_derived, heat_demand, lid_events
+from grill_live.analytics import compute_derived, heat_demand, lid_events, setpoint_progress
 
 
 def test_lid_event_detected_and_setpoint_change_ignored_f():
@@ -108,3 +108,22 @@ def test_compute_derived_celsius_in_zone_tolerance():
     d_f = compute_derived(rows, {}, {"ok": 1, "fail": 0, "rtt": []}, {}, 1030.0, fahrenheit=True)
     assert d_c["inZone"] < 20
     assert d_f["inZone"] == 100
+
+
+def _setpoint_rows(seq):
+    return [{"t": i * 60.0, "grill": g, "set": s} for i, (g, s) in enumerate(seq)]
+
+
+def test_setpoint_progress_tracks_last_held_setpoint():
+    preheating = [(70, 250), (150, 250)]
+    assert setpoint_progress(_setpoint_rows(preheating), tol=5) == {"heldSet": None, "setChangedAt": 0.0}
+
+    held = preheating + [(246, 250), (240, 250)]
+    assert setpoint_progress(_setpoint_rows(held), tol=5) == {"heldSet": 250, "setChangedAt": 0.0}
+
+    # Raised twice without reaching 275: 250 is still the last setpoint held.
+    raised = held + [(249, 275), (251, 300)]
+    assert setpoint_progress(_setpoint_rows(raised), tol=5) == {"heldSet": 250, "setChangedAt": 300.0}
+
+    reached = raised + [(None, None), (296, 300)]
+    assert setpoint_progress(_setpoint_rows(reached), tol=5) == {"heldSet": 300, "setChangedAt": 300.0}

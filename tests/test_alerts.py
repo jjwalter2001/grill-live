@@ -56,7 +56,7 @@ def test_error_preheat_and_probe_alerts_and_dedupe():
 
 def test_flameout_requires_sustained_drop():
     sample = _sample(grill=190, set=225)
-    derived = {"reachedAt": 100.0}
+    derived = {"reachedAt": 100.0, "heldSet": 225, "setChangedAt": 0.0}
     emitted, since = evaluate_alerts(
         sample=sample,
         prev_sample=None,
@@ -103,3 +103,43 @@ def test_cook_done_alert_on_power_off():
     assert emitted[0][0] == "cook_done"
     assert "2h 00m" in emitted[0][1]
     assert "275" in emitted[0][1]
+
+
+def _flameout(grill, now, since=None, **derived):
+    return evaluate_alerts(
+        sample=_sample(grill=grill, set=300, p1=None, p2=None),
+        prev_sample=None,
+        derived={"reachedAt": 100.0, "heldSet": 250, "setChangedAt": 1000.0, **derived},
+        cook_id=1,
+        alert_cfg=DEFAULT_ALERT_CONFIG,
+        already_sent={"preheat"},
+        now=now,
+        flameout_since=since,
+    )
+
+
+def test_flameout_waits_for_warmup_after_setpoint_raise():
+    # Held 250, raised to 300: still at 249 well past flameoutMinutes is just warming up.
+    assert _flameout(grill=249, now=1000.0) == ([], None)
+    assert _flameout(grill=249, now=2799.0) == ([], None)
+
+
+def test_flameout_fires_when_new_setpoint_not_reached_after_warmup():
+    emitted, since = _flameout(grill=249, now=2800.0)
+    assert emitted == []
+    assert since == 2800.0
+    emitted, _ = _flameout(grill=249, now=3100.0, since=since)
+    assert [k for k, _ in emitted] == ["flameout"]
+
+
+def test_flameout_during_warmup_still_caught_below_previous_setpoint():
+    emitted, since = _flameout(grill=220, now=1100.0)
+    assert emitted == []
+    assert since == 1100.0
+    emitted, _ = _flameout(grill=200, now=1400.0, since=since)
+    assert [k for k, _ in emitted] == ["flameout"]
+
+
+def test_flameout_warmup_ends_once_new_setpoint_held():
+    _, since = _flameout(grill=270, now=1600.0, heldSet=300)
+    assert since == 1600.0
