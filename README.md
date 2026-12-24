@@ -1,118 +1,182 @@
-# Grill Live 🔥
+# Grill Live
 
-**A live dashboard for Pit Boss Wi-Fi pellet grills that runs on your own computer.** It reads the grill straight off your home network, so there's no cloud, no account and no app needed. Open it on your phone while you cook.
+**A self-hosted dashboard, remote control and alerting server for Pit Boss Wi-Fi pellet grills.** It talks to the grill directly over your home network, keeps every cook in a SQLite database, and can message you on Telegram when something needs attention.
 
 ![Grill Live dashboard](docs/desktop.png)
 
 > Unofficial community project. Not affiliated with or endorsed by Dansons or Pit Boss.
 
+This is a fork of [ItsFlipppp/grill-live](https://github.com/ItsFlipppp/grill-live), which is a read-only dashboard with no dependencies. The dashboard design and most of its statistics come from there, and so do the screenshots on this page, which do not show the controls yet. This fork replaced the server: it uses the [pytboss](https://github.com/dknowles2/pytboss) library, and adds grill controls, sign-in, cook history and Telegram alerts. It is not a drop-in replacement for the original.
+
 ## What you get
 
-- **Grill temperature:** a live gauge with the set temp, heat rate (°F/min) and a countdown to the set temp
-- **Meat probes:** up to 4, each with its target, how fast it's rising and an estimated done time
-- **Live parts:** fan, auger, igniter, light and primer, lit up while they run
-- **Chart:** grill, set and probe temps over 15 min, 1 h, 4 h or the whole cook, with a strip marking every pellet feed
-- **Cook stats:** cook time, preheat time, peak temp, holding accuracy (±°F and swing) and time in zone (within ±10° of set)
-- **Pellets:** burn rate, pounds burned this cook and a **hopper countdown** that says when you'll run out
-- **Heat demand:** how hard the auger is working compared with its normal pace at your set temp. It catches heat loss from an open lid, cold food or wind before the temperature shows it
-- **Auger rhythm:** how long each feed lasts against the full feed cycle, plus duty over the last 5 and 15 minutes
-- **Sparklines:** small trend lines on the main cards, so you can see where each number has been, not just where it is
-- **Lid-open detection:** each sudden drop at a steady set temp, how far it fell and how long it took to recover
-- **Nerd stats:** the grill's Wi-Fi signal (dBm) and which access point it's on, response time, link reliability and ESP32 free memory
-- **Themes:** Ember, Daylight (high contrast for bright sun), Midnight, Hickory and Smoke, or match your phone's light or dark mode. Each phone remembers its own pick
-- **Logging:** every reading goes to a daily CSV in `logs/`, so each cook is kept
+- **Live view:** grill temperature with heat rate and time to the set temperature, meat probes with estimated done times, and the state of the fan, auger, igniter and primer
+- **Controls:** set temperature, probe targets, primer motor, light (on grills that have one) and power off
+- **Chart:** the last 15 minutes, 1 hour, 4 hours or the whole cook, with a strip that shows every pellet feed. Past cooks can be picked from a menu, named and annotated
+- **Cook figures:** cook time, preheat time, peak, holding accuracy, time in zone, lid openings
+- **Pellets:** burn rate, pounds used and a hopper countdown
+- **Heat demand:** how hard the auger works compared with its normal pace at this set temperature. It shows heat loss from an open lid, cold food or wind before the temperature does
+- **Alerts:** Telegram messages, see [below](#alerts)
+- **Themes:** Ember, Daylight, Midnight, Hickory and Smoke, or match the device's light or dark mode
 
 <img src="docs/phone.png" alt="Grill Live on a phone" width="300">
 
-### Themes
-
-Pick one from the **Theme** menu in the top corner: Ember, Daylight, Midnight, Hickory or Smoke. **Match system** follows your device's light or dark mode.
-
 ![Ember, Daylight, Midnight, Hickory and Smoke themes](docs/themes.png)
+
+## Requirements
+
+- Python 3.12 or newer and [uv](https://docs.astral.sh/uv/), or Docker
+- A Pit Boss grill that answers RPC requests over HTTP on your network, and its IP address. There is no network search
+- The grill's model name as pytboss knows it, for example `PB850PS2`
+
+Only the **PB850PS2** (control board PBL) has been tested. Other models in [pytboss's list](https://github.com/dknowles2/pytboss) should work if their Wi-Fi module serves HTTP, which not all of them do. Grills with a password set are not supported.
 
 ## Quick start
 
-You need Python 3.8 or newer. There's nothing else to install.
+To look around without a grill:
 
 ```bash
-git clone https://github.com/ItsFlipppp/grill-live.git
+git clone https://github.com/jjwalter2001/grill-live.git
 cd grill-live
-python server.py
+uv sync
+uv run grill-live --demo --local-only
 ```
 
-Switch the grill on first. With no address given, Grill Live searches your network for the grill (one quick request per address) and remembers it for next time.
+Then open **http://localhost:8880**. The demo is a simulated cook held in memory.
 
-**On your phone:** scan the QR code that appears in the terminal with your phone's camera. On your computer, open **http://localhost:8880** and tap **Open on phone** for the same code. Your phone just needs to be on the same Wi-Fi. Once it's open, use **Add to Home Screen** to keep it one tap away.
+With a real grill, on this computer only:
 
-> The first time you run it, Windows or macOS may ask whether Python can accept connections on your network. Click **Allow** (private networks), or your phone won't be able to connect.
+```bash
+uv run grill-live --grill 192.168.1.50 --model PB850PS2 --local-only
+```
 
-**No grill handy?** `python server.py --demo` runs a simulated 2½-hour cook.
+To open it from your phone as well, copy `.env.example` to `.env`, set `GRILL_HOST`, `GRILL_MODEL` and `API_TOKEN` (any long random string), and run `uv run grill-live`. Browse to port 8880 of that computer and sign in with the token. Without `--local-only`, the app refuses every request until some form of [authentication](#authentication) is set up.
 
-| Option | What it does |
+The grill must be reachable when the app starts, otherwise the app exits. After that it copes with the grill coming and going.
+
+## Configuration
+
+Settings come from environment variables or a `.env` file in the project folder. A command line option wins over the variable.
+
+| Variable | Option | Default | Meaning |
+|---|---|---|---|
+| `GRILL_HOST` | `--grill` | none, required | Grill IP address or hostname |
+| `GRILL_MODEL` | `--model` | `PB850PS2` | Grill model |
+| `GRILL_BOARD` | `--board` | from the model | Control board, for models sold with more than one |
+| `GRILL_PORT` | `--port` | `8880` | Port of the dashboard |
+| `GRILL_BIND_HOST` | `--host` | `0.0.0.0` | Address to listen on |
+| `GRILL_LOCAL_ONLY` | `--local-only` | off | Listen on 127.0.0.1 only. No sign-in is needed unless authentication is configured |
+| `GRILL_DB_PATH` | `--db` | `data/grill_live.db` | SQLite database file |
+| `POLL_INTERVAL` | `--interval` | `2.0` | Seconds between readings (at least 1). The grill refreshes every 2 seconds |
+| `IDLE_POLL_INTERVAL` | `--idle-interval` | `30.0` | Seconds between readings while the grill is off and cold (at least 5) |
+| `IDLE_TEMP_F` | `--idle-temp` | `100` | Below this temperature (°F), with the fan off, a grill that is off counts as cold |
+| `WIFI_SCAN_INTERVAL` | `--no-wifi-scan` | `600` | Seconds between Wi-Fi signal scans. `0` or the option turns them off |
+| `GRILL_DEMO` | `--demo` | off | Simulated cook |
+| `API_TOKEN` | | none | Token for signing in and for scripts |
+| `CF_ACCESS_TEAM_DOMAIN` | | none | Cloudflare Access team domain, such as `example.cloudflareaccess.com` |
+| `CF_ACCESS_AUD` | | none | Audience tag of the Cloudflare Access application |
+| `ALLOW_UNAUTHENTICATED_LAN` | | off | Let anyone who can reach the port view, but not control |
+| `TRUST_CF_ACCESS_HEADER` | | off | See the warning under Authentication |
+| `TELEGRAM_BOT_TOKEN` | | none | Telegram bot token |
+| `TELEGRAM_CHAT_ID` | | none | Telegram chat that receives the alerts |
+
+Pellet calibration, hopper fill, probe targets and alert choices are set on the dashboard and stored in the database.
+
+## Authentication
+
+Anyone who can use the controls can change the temperature of a fire or turn it off, so set this up before the port is reachable by others. Either of these is enough, and they can be combined:
+
+- **`API_TOKEN`:** the dashboard asks for the token once and keeps a signed session cookie for 30 days. Scripts send `Authorization: Bearer <token>`.
+- **Cloudflare Access:** with `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` set, the app verifies the signature, audience, issuer and expiry of the token that Cloudflare adds to each request.
+
+Requests that change something are also checked for their origin: a browser request must come from the dashboard's own host name. A reverse proxy in front of the app therefore has to pass the original `Host` header on. Cloudflare Tunnel does so by default.
+
+Leave `TRUST_CF_ACCESS_HEADER` off. It accepts any request that carries a Cloudflare Access header, without verifying it, so anyone who can reach the port directly can fake one.
+
+The grill itself has **no authentication** on your network. Anything on the same Wi-Fi can read it and send it commands without this app. Consider a separate Wi-Fi network for it that the machine running Grill Live can reach.
+
+## Controls
+
+- **Set temperature** offers only the steps the grill accepts, and only while the grill is on.
+- **Probe targets** are stored by the app, which uses them for the estimates and alerts. While the grill is on they are also sent to it.
+- **Prime auger** runs the auger until you press **Stop prime**. There is no automatic stop.
+- **Turn off grill** starts the normal shutdown with its cool-down. The app cannot switch a grill on.
+
+Every command is recorded with its time and result. `GET /api/audit` returns the latest commands and alerts.
+
+## Alerts
+
+Create a bot with Telegram's @BotFather, set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, restart, and use **Alerts > Send test message** on the dashboard. Each kind can be turned off there.
+
+| Alert | Sent when |
 |---|---|
-| `--grill 192.168.1.50` | Use this address and skip the search |
-| `--local-only` | Only this computer can open the dashboard (no phone access) |
-| `--port 8880` | Dashboard port |
-| `--interval 2` | Seconds between readings. The grill only refreshes every 2 seconds, so going lower gains nothing |
-| `--board PBV` | Force a control-board layout (see below) |
-| `--no-wifi-scan` | Skip the Wi-Fi signal scan the grill runs every 10 minutes |
-| `--demo` | Simulated cook, no grill needed |
+| Hardware errors | The grill reports an error, such as a failed igniter or no pellets |
+| Preheat reached | The set temperature is first reached |
+| Probe target reached | A probe reaches its target |
+| Low hopper | The estimate drops to the threshold (2 lb by default) |
+| Possible flameout | The grill stays 25°F below where it should be for 5 minutes. After you raise the set temperature it gets 30 minutes to climb |
+| Cook complete | The grill is switched off. Gives the duration, peak and pellets used |
+| Lost contact | No reading for 5 minutes during a cook, for example after a power cut or lost Wi-Fi. A second message follows when the grill is back |
+
+Most alerts are sent once per cook. Lost contact is sent for each loss. If Telegram cannot be reached, the app keeps trying for up to 12 hours, also after a restart, and says in the message how late it is.
+
+The app cannot report its own absence. If it might stop unnoticed, watch `/healthz` from outside.
 
 ## Pellet estimates
 
-The grill doesn't weigh pellets. Grill Live times how long the auger runs and multiplies that by a feed rate, **4 lb per hour of auger running** by default.
+The grill does not weigh pellets. The app times the auger and multiplies by a feed rate, 4 lb per hour of auger running by default.
 
-- **Hopper countdown:** tap **Filled hopper** and enter how many pounds you loaded.
-- **Calibrate:** after a cook, divide the pounds you actually used by the auger run time (in hours, shown on the dashboard) and enter that under **Calibrate**. Your estimates get more accurate from then on.
+- **Filled hopper:** enter how many pounds are in the hopper to start the countdown.
+- **Calibrate:** after a cook, divide the pounds you really used by the auger run time in hours, and enter the result.
 
-## Supported grills
+## Docker
 
-The grill's Wi-Fi module reports a control-board name such as `PBA`. Grill Live reads that name and picks the matching data layout.
+```bash
+docker build -t grill-live .
+mkdir -p data && sudo chown 1000:3000 data
+docker run -d --name grill-live --restart unless-stopped \
+  -p 8880:8880 --env-file .env -v "$PWD/data:/app/data" grill-live
+```
 
-| Board | Layout | Status |
-|---|---|---|
-| PBA (PB1150PS3, PB1250CS2, PB1250NX, PB1250PL, PB1300M, PB1300PS4, PB1600CS2, PB1600M, PB1600PS3) | A | ✅ Tested |
-| PBB, PBD, PBE, PBT | A | Should work |
-| PBC, PBC2, PBG, PBV, PBV2, PBL, PBL2, PBL3, PBP | B | Should work |
-| LBL, LFS | L | Should work |
-| PBM, PBM2 | M | Should work |
-| PBVA | VA | Should work |
-| PBX1 | Different protocol | ❌ Not supported |
+- The container runs as user 1000, group 3000, which needs write access to the data folder.
+- It always listens on port 8880 inside. `GRILL_PORT` and `GRILL_BIND_HOST` have no effect there; change the `-p` mapping instead.
+- Do not set `GRILL_LOCAL_ONLY` in a container. It turns off the sign-in check, while the port stays open to the network.
+- Docker's `--env-file` keeps quotes as part of the value, so leave them out.
 
-**Have one of the untested grills?** Open `http://localhost:8880/api/raw` while it's cooking and paste the output into an issue, along with what the grill's own display shows. That's enough to confirm a layout or fix it.
+If the grill cannot be reached when the container starts, the app exits and the restart policy tries again. No alerts are sent until it is up.
+
+The health check calls `/healthz`, which needs no sign-in. It fails when the app has stopped polling, not when the grill is off or unreachable. Docker marks the container unhealthy but does not restart it.
+
+## Cook history and upgrades
+
+A cook starts with the first reading of a grill that is on, and ends after three readings in a row of a grill that is off, or when readings stop for more than 30 minutes and the grill is on again afterwards. Readings continue until the grill has cooled down.
+
+The database is upgraded automatically when a new version starts. Back up the data folder (all files named `grill_live.db*`, with the app stopped) before an upgrade.
 
 ## How it works
 
-The Wi-Fi board in these grills is an ESP32 running Mongoose OS. It sits on a serial line to the grill's controller, asks for a status report every 2 seconds, and answers JSON-RPC requests on port 80 of your network. Grill Live only uses read-only calls:
+The Wi-Fi module in these grills is an ESP32 running Mongoose OS. It sits on a serial line to the grill's controller and answers JSON-RPC requests on port 80. The app asks for the state every 2 seconds, and never sends two requests at once, because the module has little memory and needs 0.3 to 2 seconds per answer. Port scans or rapid requests can reboot it. The grill keeps cooking when that happens.
 
-- `PB.GetState` returns the two latest reports as hex. `FE0C…` holds temperatures (each one 3 bytes of decimal digits, with `960` meaning no probe). `FE0B…` holds the power, fan, auger, igniter and error flags.
-- `Sys.GetInfo` returns uptime, memory and the board name.
-- `PBL.StartWifiScan` runs every 10 minutes, for signal strength.
+**Why the temperature sits on the set point:** while the grill holds near its set temperature, the controller reports exactly the set temperature. Small swings and the start of a lid opening never show. The auger still reacts to the real temperature, which is what Heat demand watches.
 
-It never sends commands to the grill. It answers in roughly 0.4 to 2 seconds per request, because the firmware builds every reply in a small built-in script interpreter.
-
-**Why the temperature sits on the set point:** while the grill is holding near its set temperature, the controller reports exactly the set temperature. Small swings, and the first part of a lid opening, never show up in the reading. The controller still feeds pellets based on the real temperature, so Heat demand watches the auger instead. Bigger swings do show in the temperature.
-
-**Go easy on it.** The ESP32 has very little memory. Aggressive port scans or rapid-fire requests can reboot the Wi-Fi board. The grill keeps cooking, but the app loses its connection while it restarts.
-
-## Security note
-
-The grill's local interface has **no authentication**. Anything on your Wi-Fi can read it and send it commands, not just this dashboard. The simplest protection is to put the grill on a guest or IoT Wi-Fi network, separate from your computers and phones. If you do, run Grill Live on a machine that can reach that network.
+If readings look wrong, `/api/raw` shows the latest reply as pytboss decoded it.
 
 ## Privacy
 
-Everything stays on your machine. Readings go to `logs/YYYY-MM-DD.csv` and your hopper and calibration settings to `settings.json`. Both are git-ignored. The dashboard page loads two fonts from Google Fonts, and that's the only outside request.
+Readings, settings and the command log stay in your database. The app itself contacts only the grill, Telegram if you set it up, and Cloudflare for its public keys if you use Access. The page loads two fonts from Google Fonts. `/api/state` and the page footer show the grill's ID and Wi-Fi name, so check screenshots before you share them.
 
-## Tests
+## Development
 
 ```bash
-python -m unittest discover -s tests
+uv sync
+uv run pytest
 ```
 
-## Credits
+The tests use a simulated grill and a fake Telegram, and need no network. `CLAUDE.md` describes the hardware quirks and the structure of the code.
 
-The protocol and the per-board layouts come from [pytboss](https://github.com/dknowles2/pytboss) by David Knowles (Apache-2.0), the Python library behind the Home Assistant Pit Boss integration. The built-in QR code generator (`qr.py`) follows the structure of [Project Nayuki's QR Code generator](https://www.nayuki.io/page/qr-code-generator-library).
+## Credits and license
 
-## License
+- [Grill Live](https://github.com/ItsFlipppp/grill-live) by ItsFlip, the project this is forked from
+- [pytboss](https://github.com/dknowles2/pytboss) by David Knowles (Apache-2.0), for the grill protocol and the model data
 
-MIT. Pit Boss is a trademark of Dansons Inc.
+MIT, see [LICENSE](LICENSE). Pit Boss is a trademark of Dansons Inc.

@@ -8,10 +8,14 @@ import logging
 import time
 from typing import Any
 
-from grill_live.alerts import DEFAULT_ALERT_CONFIG, TelegramNotifier, evaluate_alerts
-from grill_live.analytics import compute_derived
+from grill_live.alerts import evaluate_alerts
+from grill_live.analytics import RECENT_SECONDS, compute_derived
 from grill_live.config import AppConfig
+from grill_live.contact import ContactAlert, ContactMonitor
+from grill_live.cooks import COOK_RESUME_GAP_SECONDS, CookClosed, CookTracker
 from grill_live.grill.base import GrillClient
+from grill_live.notify import AlertOutbox, TelegramNotifier
+from grill_live.settings import SettingsStore
 from grill_live.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -23,18 +27,20 @@ class GrillPoller:
         config: AppConfig,
         client: GrillClient,
         storage: Storage,
-        notifier: TelegramNotifier | None = None,
+        outbox: AlertOutbox | None = None,
     ) -> None:
         self.config = config
         self.client = client
         self.storage = storage
-        self.notifier = notifier or TelegramNotifier()
-        self._rpc_lock = asyncio.Lock()
+        self.outbox = outbox or AlertOutbox(storage, TelegramNotifier())
+        self.rpc_lock = asyncio.Lock()  # held for every request to the grill
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
 
-        self.samples: list[dict[str, Any]] = storage.get_recent_readings(30000)
-        self.settings: dict[str, Any] = storage.get_settings()
+        self.settings = SettingsStore(storage)
+        self.tracker = CookTracker(storage)
+        # Recent readings only. Figures for the whole cook come from the tracker.
+        self.samples = collections.deque(storage.get_recent_readings(RECENT_SECONDS))
         self.latest: dict[str, Any] = {
             "sample": self.samples[-1] if self.samples else None,
             "info": None,
@@ -60,9 +66,26 @@ class GrillPoller:
         self._last_auger_save = 0.0
         self._consecutive_fail = 0
         self._scan = {"pending": False, "last": 0.0}
+        self._last_beat = time.monotonic()
+        self._contact = ContactMonitor()
+        open_cook = self.tracker.cook_id
+        if open_cook is not None and self._prev_sample and self._prev_sample["cookId"] == open_cook:
+            self._contact.resume(open_cook, self._prev_sample, storage.get_sent_alert_keys(open_cook))
+
+    @property
+    def fahrenheit(self) -> bool:
+        return bool(self.latest.get("fahrenheit", True))
+
+    @property
+    def grill_is_on(self) -> bool:
+        return bool((self.latest.get("sample") or {}).get("on"))
+
+    def refresh_probe_targets_soon(self) -> None:
+        """Read the probe targets back from the grill on the next poll."""
+        self._last_targets = 0.0
 
     def idle_threshold(self, fahrenheit: bool | None = None) -> float:
-        is_f = bool(self.latest.get("fahrenheit", True)) if fahrenheit is None else fahrenheit
+        is_f = self.fahrenheit if fahrenheit is None else fahrenheit
         if is_f:
             return float(self.config.idle_temp_f)
         return round((self.config.idle_temp_f - 32.0) * 5.0 / 9.0, 1)
@@ -85,9 +108,18 @@ class GrillPoller:
     def current_interval(self) -> float:
         if self.is_idle():
             return self.config.idle_interval
-        if not (self.latest.get("sample") or {}).get("on") and self._consecutive_fail >= 3:
+        if not self.grill_is_on and self._consecutive_fail >= 3:
             return self.config.idle_interval
         return self.config.interval
+
+    def is_running(self) -> bool:
+        """Whether the poll loop is still turning. An unreachable grill does not count against it."""
+        if self._task is None or self._task.done():
+            return False
+        # The longest healthy gap is one wait plus one poll whose requests all time out (about
+        # 40 s), possibly queued behind a control command.
+        allowed = max(self.config.interval, self.config.idle_interval) + 120
+        return time.monotonic() - self._last_beat <= allowed
 
     def start(self) -> None:
         if self._task is None:
@@ -107,16 +139,8 @@ class GrillPoller:
     async def _run(self) -> None:
         while not self._stop_event.is_set():
             started = time.time()
-            try:
-                await self.poll_once(now=started)
-                self._consecutive_fail = 0
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self._consecutive_fail += 1
-                self.link["fail"] += 1
-                self.latest["error"] = f"{type(exc).__name__}: {exc}"
-                logger.warning("Poll error: %s", self.latest["error"])
+            self._last_beat = time.monotonic()
+            await self._tick(started)
             elapsed = time.time() - started
             wait = max(0.2, self.current_interval() - elapsed)
             try:
@@ -124,13 +148,34 @@ class GrillPoller:
             except TimeoutError:
                 pass
 
+    async def _tick(self, now: float) -> None:
+        """Poll once and check for lost contact. Never raises, so the loop keeps going."""
+        try:
+            await self.poll_once(now=now)
+            self._consecutive_fail = 0
+        except Exception as exc:
+            self._consecutive_fail += 1
+            self.link["fail"] += 1
+            self.latest["error"] = f"{type(exc).__name__}: {exc}"
+            logger.warning("Poll error: %s", self.latest["error"])
+        try:
+            self._raise_contact(
+                self._contact.check(self.settings.alert_config, now=now, stale_after=COOK_RESUME_GAP_SECONDS)
+            )
+        except Exception:
+            logger.exception("Lost contact check failed")
+
+    def _raise_contact(self, alert: ContactAlert | None) -> None:
+        if alert is not None:
+            self.outbox.add(alert.cook_id, alert.key, alert.message, ts=alert.ts)
+
     async def poll_once(self, now: float | None = None) -> None:
         now = now if now is not None else time.time()
         # The ESP32 stalls briefly during Wi-Fi scans; skip polling meanwhile.
         if self._scan["pending"] and now - self._scan["last"] < 6:
             return
 
-        async with self._rpc_lock:
+        async with self.rpc_lock:
             info_interval = 300 if self.is_idle() else 30
             if now - self._last_info > info_interval or self.latest["info"] is None:
                 info = await self.client.get_info()
@@ -148,8 +193,7 @@ class GrillPoller:
             if state is not None:
                 self._ingest(state, now)
 
-            cur = self.latest.get("sample")
-            if cur and cur.get("on") and (now - self._last_targets > 10):
+            if self.grill_is_on and (now - self._last_targets > 10):
                 targets = await self.client.get_probe_targets()
                 if targets:
                     self.probe_targets = targets
@@ -172,29 +216,25 @@ class GrillPoller:
         row["t"] = round(now, 1)
         prev = self._prev_sample
         if prev and prev.get("auger") and 0 < (row["t"] - prev["t"]) < 15:
-            self.settings["augerTotal"] = float(self.settings.get("augerTotal", 0.0)) + (row["t"] - prev["t"])
+            auger_total = float(self.settings.values.get("augerTotal", 0.0)) + (row["t"] - prev["t"])
+            self.settings.values["augerTotal"] = auger_total
             if now - self._last_auger_save > 60:
-                self.storage.set_setting("augerTotal", self.settings["augerTotal"])
+                self.settings.save("augerTotal", auger_total)
                 self._last_auger_save = now
 
-        cooling = self.is_cooling(row)
-        should_record = bool(row.get("on")) or cooling or self.storage.active_cook_id is not None
-        cook_id: int | None = None
-        if should_record:
-            info = self.latest.get("info") or {}
-            cook_id = self.storage.record_reading(
-                row,
-                model=info.get("model") or self.config.model,
-                board=info.get("board") or self.config.board,
-                lb_per_auger_hour=float(self.settings.get("lbPerAugerHour", 4.0)),
-                cooling=cooling,
-            )
-            row["cookId"] = cook_id
+        info = self.latest.get("info") or {}
+        tracked = self.tracker.record(
+            row,
+            model=info.get("model") or self.config.model,
+            board=info.get("board") or self.config.board,
+            lb_per_auger_hour=self.settings.lb_per_auger_hour,
+            cooling=self.is_cooling(row),
+        )
+        cook_id = row["cookId"] = tracked.cook_id
+        if tracked.recorded:
             self.samples.append(row)
-            if len(self.samples) > 30000:
-                del self.samples[:5000]
-        else:
-            row["cookId"] = None
+            while self.samples[0]["t"] < row["t"] - RECENT_SECONDS:
+                self.samples.popleft()
 
         self.latest.update(
             sample=row,
@@ -204,25 +244,26 @@ class GrillPoller:
         )
         self._prev_sample = row
 
-        # Evaluate and persist/send alerts
+        self._raise_contact(self._contact.on_reading(row, self.tracker.cook_id, now=now))
+
+        # Evaluate and queue alerts
+        finished = next((e for e in tracked.events if isinstance(e, CookClosed) and e.reason == "off"), None)
         derived = self.current_derived(now=now)
         sent_keys = self.storage.get_sent_alert_keys(cook_id)
         emitted, self._flameout_since = evaluate_alerts(
             sample=row,
-            prev_sample=prev,
             derived=derived,
             cook_id=cook_id,
-            alert_cfg=self.settings.get("alertConfig", DEFAULT_ALERT_CONFIG),
+            alert_cfg=self.settings.alert_config,
             already_sent=sent_keys,
             now=now,
             fahrenheit=bool(row.get("fahrenheit", True)),
             flameout_since=self._flameout_since,
             software_targets=self.effective_software_targets(),
+            finished_cook=self.storage.get_cook(finished.cook_id) if finished else None,
         )
         for key, msg in emitted:
-            if self.storage.record_alert(cook_id, key, msg, ts=now):
-                if self.notifier.configured:
-                    asyncio.create_task(self.notifier.send(msg))
+            self.outbox.add(cook_id, key, msg, ts=now)
 
     async def _wifi_step(self, now: float) -> None:
         if not self.config.wifi_scan_every:
@@ -244,7 +285,7 @@ class GrillPoller:
         self.wifi.update(seen=len(res["results"]), at=now)
         if best:
             bssid = str(best.get("bssid", ""))
-            ap_names = self.settings.get("apNames") or {}
+            ap_names = self.settings.values.get("apNames") or {}
             self.wifi.update(
                 rssi=best.get("rssi"),
                 bssid=bssid,
@@ -254,7 +295,7 @@ class GrillPoller:
 
     def effective_software_targets(self) -> dict[str, int | None]:
         out: dict[str, int | None] = {}
-        stored = self.settings.get("softwareTargets") or {}
+        stored = self.settings.values.get("softwareTargets") or {}
         for k, v in stored.items():
             out[k] = int(v) if v is not None else None
         for probe_num, val in self.probe_targets.items():
@@ -267,27 +308,28 @@ class GrillPoller:
         now = now if now is not None else time.time()
         return compute_derived(
             rows=self.samples,
-            settings=self.settings,
+            cook=self.tracker.totals,
+            settings=self.settings.values,
             link_stats=self.link,
             wifi_info=self.wifi,
             now=now,
-            fahrenheit=bool(self.latest.get("fahrenheit", True)),
+            fahrenheit=self.fahrenheit,
             software_targets=self.effective_software_targets(),
         )
 
     def build_state_payload(self, actor: str = "local") -> dict[str, Any]:
         now = time.time()
-        caps = self.client.capabilities(fahrenheit=bool(self.latest.get("fahrenheit", True))).to_dict()
+        caps = self.client.capabilities(fahrenheit=self.fahrenheit).to_dict()
         return {
             "sample": self.latest.get("sample"),
             "info": self.latest.get("info"),
             "capabilities": caps,
             "error": self.latest.get("error"),
-            "fahrenheit": bool(self.latest.get("fahrenheit", True)),
+            "fahrenheit": self.fahrenheit,
             "lastOk": self.latest.get("lastOk", 0.0),
             "now": now,
             "demo": self.config.demo,
-            "activeCookId": self.storage.active_cook_id,
+            "activeCookId": self.tracker.cook_id,
             "idle": self.is_idle(),
             "cooling": self.is_cooling(),
             "pollInterval": self.current_interval(),
@@ -297,8 +339,8 @@ class GrillPoller:
                 "ram": list(self.ram_hist),
             },
             "alerts": {
-                "config": self.settings.get("alertConfig", dict(DEFAULT_ALERT_CONFIG)),
-                "telegramConfigured": self.notifier.configured,
+                "config": self.settings.alert_config,
+                "telegramConfigured": self.outbox.configured,
             },
             "softwareTargets": self.effective_software_targets(),
             "auth": {
@@ -306,139 +348,3 @@ class GrillPoller:
                 "actor": actor,
             },
         }
-
-    def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
-        if "hopperLbs" in patch and patch["hopperLbs"] is not None:
-            lbs = float(patch["hopperLbs"])
-            if lbs <= 0:
-                self.settings["hopper"] = None
-            else:
-                self.settings["hopper"] = {
-                    "lbs": lbs,
-                    "at": time.time(),
-                    "augerAtFill": float(self.settings.get("augerTotal", 0.0)),
-                }
-            self.storage.set_setting("hopper", self.settings["hopper"])
-        if "lbPerAugerHour" in patch and patch["lbPerAugerHour"] is not None:
-            lph = float(patch["lbPerAugerHour"])
-            if not (0.5 <= lph <= 40.0):
-                raise ValueError("lbPerAugerHour must be between 0.5 and 40.0")
-            self.settings["lbPerAugerHour"] = lph
-            self.storage.set_setting("lbPerAugerHour", lph)
-        if "apNames" in patch and isinstance(patch["apNames"], dict):
-            cleaned = {str(k).lower(): str(v)[:80] for k, v in patch["apNames"].items()}
-            self.settings["apNames"] = cleaned
-            self.storage.set_setting("apNames", cleaned)
-        if "softwareTargets" in patch and isinstance(patch["softwareTargets"], dict):
-            sw = dict(self.settings.get("softwareTargets") or {})
-            for k, v in patch["softwareTargets"].items():
-                if k in ("p1", "p2", "p3", "p4"):
-                    sw[k] = int(v) if v is not None else None
-            self.settings["softwareTargets"] = sw
-            self.storage.set_setting("softwareTargets", sw)
-        if "alertConfig" in patch and isinstance(patch["alertConfig"], dict):
-            merged = dict(DEFAULT_ALERT_CONFIG)
-            merged.update(self.settings.get("alertConfig") or {})
-            merged.update(patch["alertConfig"])
-            self.settings["alertConfig"] = merged
-            self.storage.set_setting("alertConfig", merged)
-        return self.settings
-
-    async def set_grill_temp(self, temp: int, actor: str) -> int:
-        cur = self.latest.get("sample") or {}
-        if not cur.get("on"):
-            self.storage.log_command(actor, "set_grill_temp", {"temp": temp}, False, "grill is off")
-            raise ValueError("Cannot change grill temperature while the grill is off")
-        async with self._rpc_lock:
-            try:
-                applied = await self.client.set_grill_temperature(temp)
-                self.storage.log_command(actor, "set_grill_temp", {"temp": applied}, True)
-                self._last_targets = 0.0
-                return applied
-            except Exception as exc:
-                self.storage.log_command(actor, "set_grill_temp", {"temp": temp}, False, str(exc))
-                raise
-
-    async def set_probe_target(self, probe: int, temp: int | None, actor: str) -> dict[str, Any]:
-        caps = self.client.capabilities(fahrenheit=bool(self.latest.get("fahrenheit", True)))
-        if probe < 1 or probe > caps.meat_probes:
-            raise ValueError(f"Invalid probe {probe}; {caps.model} supports {caps.meat_probes} probes")
-        key = f"p{probe}"
-        sw = dict(self.settings.get("softwareTargets") or {})
-        if temp is None:
-            sw[key] = None
-            self.settings["softwareTargets"] = sw
-            self.storage.set_setting("softwareTargets", sw)
-            self.probe_targets.pop(probe, None)
-            self.storage.log_command(actor, "clear_probe_target", {"probe": probe}, True)
-            return {"probe": probe, "temp": None, "native": probe in caps.native_probe_targets}
-
-        cur = self.latest.get("sample") or {}
-        native = probe in caps.native_probe_targets
-        written_to_grill = False
-        if cur.get("on"):
-            async with self._rpc_lock:
-                try:
-                    await self.client.set_probe_target(probe, temp)
-                    written_to_grill = True
-                    self.probe_targets[probe] = temp
-                    self.storage.log_command(
-                        actor,
-                        "set_probe_target",
-                        {"probe": probe, "temp": temp, "native": native},
-                        True,
-                    )
-                except Exception as exc:
-                    self.storage.log_command(
-                        actor,
-                        "set_probe_target",
-                        {"probe": probe, "temp": temp, "native": native},
-                        False,
-                        str(exc),
-                    )
-                    raise
-        else:
-            # Store app-side target even while off so alerts trigger once cooking starts.
-            self.storage.log_command(
-                actor,
-                "set_probe_target_local",
-                {"probe": probe, "temp": temp, "native": False},
-                True,
-            )
-
-        sw[key] = int(temp)
-        self.settings["softwareTargets"] = sw
-        self.storage.set_setting("softwareTargets", sw)
-        return {
-            "probe": probe,
-            "temp": int(temp),
-            "native": native,
-            "writtenToGrill": written_to_grill,
-        }
-
-    async def power_off(self, actor: str) -> None:
-        async with self._rpc_lock:
-            try:
-                await self.client.turn_grill_off()
-                self.storage.log_command(actor, "power_off", {}, True)
-            except Exception as exc:
-                self.storage.log_command(actor, "power_off", {}, False, str(exc))
-                raise
-
-    async def set_prime(self, on: bool, actor: str) -> None:
-        async with self._rpc_lock:
-            try:
-                await self.client.set_primer_motor(on)
-                self.storage.log_command(actor, "set_prime", {"on": on}, True)
-            except Exception as exc:
-                self.storage.log_command(actor, "set_prime", {"on": on}, False, str(exc))
-                raise
-
-    async def set_light(self, on: bool, actor: str) -> None:
-        async with self._rpc_lock:
-            try:
-                await self.client.set_light(on)
-                self.storage.log_command(actor, "set_light", {"on": on}, True)
-            except Exception as exc:
-                self.storage.log_command(actor, "set_light", {"on": on}, False, str(exc))
-                raise

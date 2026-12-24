@@ -45,14 +45,17 @@ def verify_session_cookie(cookie: str, api_token: str, now: float | None = None)
 def verify_csrf(request: Request) -> None:
     if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
         return
-    sec_fetch = request.headers.get("Sec-Fetch-Site", "").lower()
-    if sec_fetch == "cross-site":
+    # Browsers send this header, scripts do not. "same-site" is another host of the same
+    # domain, which has no business sending commands here.
+    sec_fetch = request.headers.get("Sec-Fetch-Site")
+    if sec_fetch is not None and sec_fetch.strip().lower() not in ("same-origin", "none"):
         raise HTTPException(status_code=403, detail="Cross-site request blocked")
     origin = request.headers.get("Origin")
-    if origin:
-        origin_host = urlparse(origin).netloc.lower()
-        req_host = (request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or "").split(",")[0].strip().lower()
-        if origin_host and req_host and origin_host != req_host:
+    if origin is not None:
+        # The scheme is not compared, because TLS usually ends at a proxy in front of the app.
+        # X-Forwarded-Host is not consulted: a proxy has to pass the original Host.
+        host = request.headers.get("Host", "").strip().lower()
+        if not host or urlparse(origin).netloc.lower() != host:
             raise HTTPException(status_code=403, detail="Origin mismatch")
 
 
@@ -70,6 +73,8 @@ def _verify_cf_jwt(token: str, team_domain: str, aud: str) -> str | None:
             signing_key.key,
             algorithms=["RS256"],
             audience=aud,
+            issuer=f"https://{domain}",
+            options={"require": ["exp"]},
         )
         return str(claims.get("email") or "cf-access")
     except Exception as exc:

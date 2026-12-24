@@ -19,6 +19,16 @@ uv run grill-live --grill 192.168.86.50 --model PB850PS2 --local-only
 uv run python server.py --demo   # thin shim calling grill_live.cli:main
 ```
 
+## Code Structure
+
+- `cooks.py`: `CookTracker` alone decides when a cook opens and closes, and reports it as events. It also
+  keeps `analytics.CookTotals`, the running figures of the open cook, and rebuilds them from SQLite at start.
+- `poller.py`: the poll loop. Keeps only the last hour of readings (`RECENT_SECONDS`), so anything that covers
+  a whole cook belongs in `CookTotals`.
+- `controls.py`: commands to the grill, with audit log. `settings.py`: user settings. `storage.py`: SQL only.
+- `alerts.py`: pure alert rules. `contact.py`: lost contact. `notify.py`: Telegram and the alert outbox.
+- `static/app.js` loads the last 2 h 15 min first. `loadOlder()` fetches the rest when a chart range needs it.
+
 ## Hardware Notes (PB850PS2 / PBL)
 
 - Confirmed hardware: `PB850PS2`, control board `PBL`, `id: "PBL-943CC6886E94"`,
@@ -37,8 +47,8 @@ uv run python server.py --demo   # thin shim calling grill_live.cli:main
 ## ESP32 Constraints
 
 - The grill's ESP32 Wi-Fi module has roughly 55-60 KB free RAM and answers RPCs slowly
-  (0.3-1.3 s). Every RPC call in `grill_live/poller.py` is serialized through a single
-  `asyncio.Lock` so concurrent browser or control calls never stack up on the grill.
+  (0.3-1.3 s). Every RPC call is serialized through `GrillPoller.rpc_lock` so
+  concurrent browser or control calls never stack up on the grill.
 - Immediately after `PB.SendMCUCommand`, the grill firmware blanks `sc_11`/`sc_12` for
   one cycle. `PytbossGrillClient.get_state()` returns `None` on empty payloads so the
   poller preserves the last good state.
@@ -54,6 +64,18 @@ uv run python server.py --demo   # thin shim calling grill_live.cli:main
   new one is reached or `flameoutWarmupMinutes` (30) pass. The grill climbs slowly: on 2026-12-23 it was
   still at 251°F seven minutes after a 250 to 300 raise.
 - Each alert key is sent once per cook, so a second flameout in the same cook is silent.
+
+## Alerts and Health
+
+- `grill_live/notify.py`: alerts are written to `alert_log` as `pending` and sent by one background
+  worker, which retries with backoff until Telegram accepts or refuses them or they are 12 hours old.
+  Pending alerts survive a restart. Never log an httpx error text or URL: it contains the bot token.
+- `grill_live/contact.py`: no good reading for `lostContactMinutes` (5) while a cook is open sends "lost
+  contact", then a recovery message. The keys contain the time of the last reading, so each loss counts.
+- `/healthz` returns 503 when the poll loop has not come round for `idle interval + 120 s`. An
+  unreachable grill does not affect it. Docker only marks the container unhealthy, it does not restart it.
+- Schema changes go in `storage._migrate()` (`PRAGMA user_version`) and need a test against the old format.
+- CSRF check: `Origin` must match `Host`, and `X-Forwarded-Host` is ignored, so a proxy must pass `Host` on.
 
 ## Deployment Notes (`wnas2`)
 

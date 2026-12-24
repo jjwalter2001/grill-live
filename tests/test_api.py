@@ -1,13 +1,21 @@
 """FastAPI integration tests using SimGrillClient and in-memory SQLite."""
 
+import time
+
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
+from grill_live import auth
 from grill_live.api import create_app
 from grill_live.config import AppConfig
 from grill_live.grill.sim_client import SimGrillClient
+from grill_live.notify import TelegramNotifier
 
 
-def _make_client(**cfg_overrides):
+def _make_client(notifier=None, **cfg_overrides):
     defaults = dict(
         grill_host="demo",
         model="PB850PS2",
@@ -22,7 +30,7 @@ def _make_client(**cfg_overrides):
     defaults.update(cfg_overrides)
     cfg = AppConfig(**defaults)
     sim = SimGrillClient(fast=True)
-    app = create_app(config=cfg, client=sim)
+    app = create_app(config=cfg, client=sim, notifier=notifier)
     return app, sim
 
 
@@ -123,3 +131,92 @@ def test_auth_and_csrf_guards():
         good = tc.post("/api/auth/login", json={"token": "secret-token-123"})
         assert good.status_code == 200
         assert tc.get("/api/state").status_code == 200
+
+
+API_TOKEN = "secret-token-123"
+REMOTE = dict(local_only=False, host="0.0.0.0", api_token=API_TOKEN)
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        # What a browser sends from the dashboard itself, through a TLS proxy and over plain LAN HTTP.
+        ({"Host": "grill.example.com", "Origin": "https://grill.example.com", "Sec-Fetch-Site": "same-origin"}, 200),
+        ({"Host": "10.0.0.5:8880", "Origin": "http://10.0.0.5:8880"}, 200),
+        # Scripts send neither header.
+        ({}, 200),
+        ({"Sec-Fetch-Site": "same-site"}, 403),
+        ({"Sec-Fetch-Site": "cross-site"}, 403),
+        ({"Host": "grill.example.com", "Origin": "https://other.example.com"}, 403),
+        ({"Host": "grill.example.com", "Origin": "null"}, 403),
+        ({"Origin": "https://evil.example", "X-Forwarded-Host": "evil.example"}, 403),
+    ],
+)
+def test_csrf_check(headers, status):
+    app, _ = _make_client(**REMOTE)
+    with TestClient(app) as tc:
+        r = tc.post(
+            "/api/settings",
+            json={"hopperLbs": 15},
+            headers={"Authorization": f"Bearer {API_TOKEN}", **headers},
+        )
+        assert r.status_code == status
+
+
+def test_cf_access_jwt_needs_matching_audience_issuer_and_expiry(monkeypatch):
+    team, aud = "example-team.cloudflareaccess.com", "app-aud-tag"
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    class FakeJwks:
+        def get_signing_key_from_jwt(self, token):
+            return type("Key", (), {"key": key.public_key()})
+
+    monkeypatch.setitem(auth._jwks_clients, f"https://{team}/cdn-cgi/access/certs", FakeJwks())
+    good = {"aud": [aud], "iss": f"https://{team}", "exp": int(time.time()) + 300, "email": "me@example.com"}
+
+    def status(tc, claims):
+        token = jwt.encode(claims, key, algorithm="RS256")
+        return tc.get("/api/state", headers={"Cf-Access-Jwt-Assertion": token}).status_code
+
+    # The team domain works with and without a scheme.
+    for configured in (team, f"https://{team}/"):
+        app, _ = _make_client(**REMOTE, cf_access_team_domain=configured, cf_access_aud=aud)
+        with TestClient(app) as tc:
+            assert status(tc, good) == 200
+            assert status(tc, {**good, "aud": ["another-app"]}) == 401
+            assert status(tc, {**good, "iss": "https://other-team.cloudflareaccess.com"}) == 401
+            assert status(tc, {k: v for k, v in good.items() if k != "iss"}) == 401
+            assert status(tc, {**good, "exp": int(time.time()) - 60}) == 401
+            assert status(tc, {k: v for k, v in good.items() if k != "exp"}) == 401
+
+
+def test_healthz_reports_a_stalled_poll_loop_but_not_an_unreachable_grill():
+    app, sim = _make_client(interval=1.0)
+
+    async def unreachable():
+        raise ConnectionError("no answer")
+
+    sim.get_state = unreachable
+    with TestClient(app) as tc:
+        time.sleep(0.1)
+        assert tc.get("/api/state").json()["error"] == "ConnectionError: no answer"
+        assert tc.get("/healthz").status_code == 200
+
+        app.state.poller._last_beat -= 151
+        r = tc.get("/healthz")
+        assert r.status_code == 503
+        assert r.json()["ok"] is False
+
+
+def test_alert_test_endpoint_reports_the_reason_without_the_token():
+    bot_token = "123456:made-up-token"
+    refuse = httpx.MockTransport(lambda _: httpx.Response(401, json={"ok": False, "description": "Unauthorized"}))
+    app, _ = _make_client(notifier=TelegramNotifier(bot_token, "42", transport=refuse))
+    with TestClient(app) as tc:
+        r = tc.post("/api/alerts/test")
+        assert r.status_code == 502
+        assert r.json()["detail"] == "Telegram returned HTTP 401: Unauthorized"
+
+    app, _ = _make_client(notifier=TelegramNotifier())
+    with TestClient(app) as tc:
+        assert tc.post("/api/alerts/test").status_code == 400

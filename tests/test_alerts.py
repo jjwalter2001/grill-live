@@ -25,7 +25,6 @@ def test_error_preheat_and_probe_alerts_and_dedupe():
     derived = {"reachedAt": 100.0, "preheatSeconds": 400, "hopper": {"left": 1.5}}
     emitted, _ = evaluate_alerts(
         sample=sample,
-        prev_sample=None,
         derived=derived,
         cook_id=1,
         alert_cfg=DEFAULT_ALERT_CONFIG,
@@ -43,7 +42,6 @@ def test_error_preheat_and_probe_alerts_and_dedupe():
     # Second pass with already_sent emits nothing.
     emitted2, _ = evaluate_alerts(
         sample=sample,
-        prev_sample=None,
         derived=derived,
         cook_id=1,
         alert_cfg=DEFAULT_ALERT_CONFIG,
@@ -59,7 +57,6 @@ def test_flameout_requires_sustained_drop():
     derived = {"reachedAt": 100.0, "heldSet": 225, "setChangedAt": 0.0}
     emitted, since = evaluate_alerts(
         sample=sample,
-        prev_sample=None,
         derived=derived,
         cook_id=1,
         alert_cfg=DEFAULT_ALERT_CONFIG,
@@ -73,7 +70,6 @@ def test_flameout_requires_sustained_drop():
     # After 5 minutes (300s), flameout fires.
     emitted2, since2 = evaluate_alerts(
         sample=sample,
-        prev_sample=None,
         derived=derived,
         cook_id=1,
         alert_cfg=DEFAULT_ALERT_CONFIG,
@@ -86,29 +82,30 @@ def test_flameout_requires_sustained_drop():
     assert since2 == 1000.0
 
 
-def test_cook_done_alert_on_power_off():
-    prev = _sample(on=True)
-    cur = _sample(on=False)
-    derived = {"cookSeconds": 7200, "peak": 275, "pelletsCook": 3.2}
-    emitted, _ = evaluate_alerts(
-        sample=cur,
-        prev_sample=prev,
-        derived=derived,
-        cook_id=1,
-        alert_cfg=DEFAULT_ALERT_CONFIG,
-        already_sent=set(),
-        now=8000.0,
-    )
-    assert len(emitted) == 1
-    assert emitted[0][0] == "cook_done"
-    assert "2h 00m" in emitted[0][1]
-    assert "275" in emitted[0][1]
+def test_cook_done_alert_uses_the_finished_cook():
+    cook = {"startedAt": 1000.0, "endedAt": 8200.0, "peakTemp": 275.0, "pelletsLbs": 3.2}
+
+    def evaluate(finished_cook, already_sent=frozenset(), **cfg):
+        emitted, _ = evaluate_alerts(
+            sample=_sample(on=False),
+            derived={},
+            cook_id=1,
+            alert_cfg={**DEFAULT_ALERT_CONFIG, **cfg},
+            already_sent=set(already_sent),
+            now=8200.0,
+            finished_cook=finished_cook,
+        )
+        return emitted
+
+    assert evaluate(cook) == [("cook_done", "Cook complete (duration: 2h 00m, peak: 275°F, pellets: ~3.2 lb).")]
+    assert evaluate(None) == []
+    assert evaluate(cook, already_sent={"cook_done"}) == []
+    assert evaluate(cook, cookDone=False) == []
 
 
 def _flameout(grill, now, since=None, **derived):
     return evaluate_alerts(
         sample=_sample(grill=grill, set=300, p1=None, p2=None),
-        prev_sample=None,
         derived={"reachedAt": 100.0, "heldSet": 250, "setChangedAt": 1000.0, **derived},
         cook_id=1,
         alert_cfg=DEFAULT_ALERT_CONFIG,

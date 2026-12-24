@@ -145,6 +145,7 @@ async def test_partial_sc12_and_sc11_frames_do_not_zero_missing_fields():
 
 async def test_poller_preserves_on_state_across_partial_sc12_frame():
     from grill_live.config import AppConfig
+    from grill_live.controls import GrillControls
     from grill_live.poller import GrillPoller
     from grill_live.storage import Storage
 
@@ -169,7 +170,7 @@ async def test_poller_preserves_on_state_across_partial_sc12_frame():
         assert poller.latest["sample"]["fan"] is True
 
         # Follow-up write succeeds instead of falsely raising "grill is off"
-        applied = await poller.set_grill_temp(180, actor="local")
+        applied = await GrillControls(poller).set_grill_temp(180, actor="local")
         assert applied == 180
     finally:
         storage.close()

@@ -1,15 +1,8 @@
-"""Pure alert evaluation and async Telegram notification sender."""
+"""Pure alert evaluation."""
 
 from __future__ import annotations
 
-import logging
 from typing import Any
-
-import httpx
-
-logger = logging.getLogger(__name__)
-
-TELEGRAM_API = "https://api.telegram.org/bot{token}/sendMessage"
 
 DEFAULT_ALERT_CONFIG: dict[str, Any] = {
     "enabled": True,
@@ -23,10 +16,12 @@ DEFAULT_ALERT_CONFIG: dict[str, Any] = {
     "flameoutMinutes": 5,
     "flameoutWarmupMinutes": 30,
     "cookDone": True,
+    "lostContact": True,
+    "lostContactMinutes": 5,
 }
 
 
-def _fmt_dur(seconds: float | None) -> str:
+def fmt_dur(seconds: float | None) -> str:
     if seconds is None:
         return "unknown"
     s = max(0, int(round(seconds)))
@@ -37,6 +32,15 @@ def _fmt_dur(seconds: float | None) -> str:
     if m:
         return f"{m}m {sec:02d}s"
     return f"{sec}s"
+
+
+def cook_done_message(cook: dict[str, Any], unit: str) -> str:
+    parts = [f"Cook complete (duration: {fmt_dur(cook['endedAt'] - cook['startedAt'])}"]
+    if cook.get("peakTemp") is not None:
+        parts.append(f"peak: {cook['peakTemp']:.0f}{unit}")
+    if cook.get("pelletsLbs") is not None:
+        parts.append(f"pellets: ~{cook['pelletsLbs']} lb")
+    return ", ".join(parts) + ")."
 
 
 def _flameout_reference(set_temp: float, derived: dict[str, Any], warmup_secs: float, now: float) -> float:
@@ -53,7 +57,6 @@ def _flameout_reference(set_temp: float, derived: dict[str, Any], warmup_secs: f
 
 def evaluate_alerts(
     sample: dict[str, Any],
-    prev_sample: dict[str, Any] | None,
     derived: dict[str, Any],
     cook_id: int | None,
     alert_cfg: dict[str, Any] | None,
@@ -62,8 +65,12 @@ def evaluate_alerts(
     fahrenheit: bool = True,
     flameout_since: float | None = None,
     software_targets: dict[str, int | None] | None = None,
+    finished_cook: dict[str, Any] | None = None,
 ) -> tuple[list[tuple[str, str]], float | None]:
-    """Evaluate cook alert conditions. Pure function returning (alerts, flameout_since)."""
+    """Evaluate cook alert conditions. Pure function returning (alerts, flameout_since).
+
+    ``finished_cook`` is the stored cook when this reading was the one that closed it.
+    """
     cfg = dict(DEFAULT_ALERT_CONFIG)
     if alert_cfg:
         cfg.update(alert_cfg)
@@ -89,7 +96,7 @@ def evaluate_alerts(
         if set_temp is not None:
             emit(
                 "preheat",
-                f"Grill preheated to {set_temp}{unit} (cook time: {_fmt_dur(derived.get('preheatSeconds'))}).",
+                f"Grill preheated to {set_temp}{unit} (cook time: {fmt_dur(derived.get('preheatSeconds'))}).",
             )
 
     # 3. Probe targets reached (native or software target)
@@ -135,43 +142,11 @@ def evaluate_alerts(
             if now - new_flameout_since >= hold_secs:
                 emit(
                     "flameout",
-                    f"Possible flameout: grill at {g}{unit}, target {s}{unit} for {_fmt_dur(now - new_flameout_since)}.",
+                    f"Possible flameout: grill at {g}{unit}, target {s}{unit} for {fmt_dur(now - new_flameout_since)}.",
                 )
 
-    # 6. Cook done (on -> off transition)
-    if cfg.get("cookDone") and prev_sample and prev_sample.get("on") and not sample.get("on"):
-        dur = _fmt_dur(derived.get("cookSeconds"))
-        peak = derived.get("peak")
-        pellets = derived.get("pelletsCook")
-        parts = [f"Cook complete (duration: {dur}"]
-        if peak is not None:
-            parts.append(f"peak: {peak}{unit}")
-        if pellets is not None:
-            parts.append(f"pellets: ~{pellets} lb")
-        emit("cook_done", ", ".join(parts) + ").")
+    # 6. Cook done
+    if cfg.get("cookDone") and finished_cook is not None:
+        emit("cook_done", cook_done_message(finished_cook, unit))
 
     return emitted, new_flameout_since
-
-
-class TelegramNotifier:
-    def __init__(self, bot_token: str = "", chat_id: str = "") -> None:
-        self.bot_token = bot_token
-        self.chat_id = chat_id
-
-    @property
-    def configured(self) -> bool:
-        return bool(self.bot_token and self.chat_id)
-
-    async def send(self, text: str) -> tuple[bool, str | None]:
-        if not self.configured:
-            return False, "Telegram bot token or chat ID is not configured"
-        url = TELEGRAM_API.format(token=self.bot_token)
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(url, json={"chat_id": self.chat_id, "text": text})
-                resp.raise_for_status()
-            logger.info("Telegram alert sent: %s", text.replace("\n", " | "))
-            return True, None
-        except Exception as exc:
-            logger.warning("Telegram alert failed: %s", exc)
-            return False, str(exc)

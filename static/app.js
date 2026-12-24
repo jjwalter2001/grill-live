@@ -1,10 +1,13 @@
 const $ = id => document.getElementById(id);
 const C = name => getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim();
 const PROBE_COLORS = {p1:'var(--p1)',p2:'var(--p2)',p3:'var(--p3)',p4:'var(--p4)'};
-const MAX_HIST = 30000;
+const HISTORY_PAGE = 30000;      // most rows the server returns per request
+const FIRST_LOAD_SECONDS = 8100; // covers the default 1 h chart and the longest sparkline (2 h plus its 15 min average)
+const KEEP_SECONDS = 14400;      // the widest fixed chart range
+const FETCH_TIMEOUT_MS = 30000;
 
 let hist = [];
-let lastT = 0;
+let histFrom = null; // hist is complete from this time on
 let range = 3600;
 let state = null;
 let cooks = [];
@@ -85,7 +88,9 @@ function drawChart(){
   const t1 = now;
   const vals = [];
   for(const r of rows) for(const k of ['grill', 'set', 'p1', 'p2', 'p3', 'p4']) if(r[k] != null) vals.push(r[k]);
-  let lo = Math.min(...vals), hi = Math.max(...vals);
+  // A long cook has more values than Math.min(...vals) can take as arguments.
+  let lo = Infinity, hi = -Infinity;
+  for(const v of vals){ if(v < lo) lo = v; if(v > hi) hi = v; }
   lo = Math.floor((lo - 10) / 50) * 50;
   hi = Math.ceil((hi + 10) / 50) * 50;
   const x = t => L + (t - t0) / ((t1 - t0) || 1) * (W - L - R);
@@ -144,14 +149,14 @@ function drawChart(){
 
 let IX = null;
 function indexHist(){
-  const n = hist.length;
-  if(IX && IX.n === n) return IX;
+  const n = hist.length, first = hist[0].t, last = hist[n - 1].t;
+  if(IX && IX.n === n && IX.first === first && IX.last === last) return IX;
   const T = new Float64Array(n), PA = new Float64Array(n + 1);
   for(let i = 0; i < n; i++){
     T[i] = hist[i].t;
     PA[i + 1] = PA[i] + (hist[i].auger ? 1 : 0);
   }
-  return IX = {n, T, PA};
+  return IX = {n, first, last, T, PA};
 }
 function lowerBound(T, t){
   let a = 0, b = T.length;
@@ -530,6 +535,63 @@ async function apiPost(url, body, okMsg){
   }
 }
 
+async function getJson(url){
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+  try{
+    const resp = await fetch(url, {signal: ctl.signal});
+    if(!resp.ok) throw Object.assign(new Error(`HTTP ${resp.status}`), {status: resp.status});
+    return await resp.json();
+  }finally{
+    clearTimeout(timer);
+  }
+}
+
+// All readings after `since` (and before `until`), however many requests that takes.
+async function fetchHistory({since, ...filters}){
+  let rows = [];
+  for(;;){
+    const page = await getJson('/api/history?' + new URLSearchParams({...filters, since}));
+    rows = rows.concat(page);
+    if(page.length < HISTORY_PAGE) return rows;
+    since = page[page.length - 1].t;
+  }
+}
+
+// Start of the running cook, or of the last one while the grill is off.
+function latestCookStart(){
+  const running = state && state.derived && state.derived.cookStart;
+  return running || (cooks.length ? cooks[0].startedAt : null);
+}
+
+// Load the older readings the selected chart range needs. Newer ones come with each tick.
+let loadingOlder = false;
+async function loadOlder(){
+  if(loadingOlder || histFrom == null) return;
+  const from = range ? state.now - range : latestCookStart();
+  if(from == null || from >= histFrom) return;
+  loadingOlder = true;
+  try{
+    const older = await fetchHistory({since: from - 1, until: hist.length ? hist[0].t : histFrom});
+    hist = older.concat(hist);
+    histFrom = from;
+    render();
+  }catch(e){
+    // The next tick tries again.
+  }finally{
+    loadingOlder = false;
+  }
+}
+
+// Drop readings that no chart range can show any more, so an open page does not grow for ever.
+function pruneHistory(){
+  const keep = Math.min(state.now - KEEP_SECONDS, latestCookStart() ?? Infinity);
+  if(loadingOlder || histFrom >= keep) return;
+  const cut = hist.findIndex(r => r.t >= keep);
+  hist = cut < 0 ? [] : hist.slice(cut);
+  histFrom = keep;
+}
+
 async function loadCooks(){
   try{
     const resp = await fetch('/api/cooks?limit=30');
@@ -560,8 +622,11 @@ $('cook-select').addEventListener('change', async e => {
   }
   selectedCookId = parseInt(val, 10);
   const c = cooks.find(x => x.id === selectedCookId);
-  const resp = await fetch(`/api/history?cook_id=${selectedCookId}`);
-  if(resp.ok) cookHist = await resp.json();
+  try{
+    cookHist = await fetchHistory({cook_id: selectedCookId, since: 0});
+  }catch(e){
+    showToast('Could not load that cook', true);
+  }
   if(c){
     const parts = [];
     if(c.peakTemp != null) parts.push(`Peak ${c.peakTemp}°`);
@@ -642,6 +707,7 @@ $('alerts-btn').addEventListener('click', () => {
     $('al-lowHopperLbs').value = cfg.lowHopperLbs ?? 2.0;
     $('al-flameout').checked = !!cfg.flameout;
     $('al-cookDone').checked = !!cfg.cookDone;
+    $('al-lostContact').checked = !!cfg.lostContact;
   }
   $('alerts-modal').hidden = false;
 });
@@ -656,6 +722,7 @@ $('alerts-save').addEventListener('click', () => {
     lowHopperLbs: parseFloat($('al-lowHopperLbs').value) || 2.0,
     flameout: $('al-flameout').checked,
     cookDone: $('al-cookDone').checked,
+    lostContact: $('al-lostContact').checked,
   }}, 'Alert settings saved');
   $('alerts-modal').hidden = true;
 });
@@ -683,31 +750,34 @@ $('login-form').addEventListener('submit', async e => {
 });
 
 let tickCount = 0;
+let ticking = false;
 async function tick(){
+  if(ticking) return; // a slow reply must not lead to overlapping requests and duplicate rows
+  ticking = true;
   try{
-    const [stResp, rowsResp] = await Promise.all([
-      fetch('/api/state'),
-      fetch('/api/history?since=' + lastT),
-    ]);
-    if(stResp.status === 401 || rowsResp.status === 401){
-      $('login-modal').hidden = false;
-      $('dot').className = 'dot off';
-      $('livetxt').textContent = 'Sign in required';
-      return;
-    }
-    const [st, rows] = await Promise.all([stResp.json(), rowsResp.json()]);
-    state = st;
-    if(rows.length){
-      hist.push(...rows);
-      if(hist.length > MAX_HIST) hist.splice(0, hist.length - MAX_HIST);
-      lastT = rows[rows.length - 1].t;
+    state = await getJson('/api/state');
+    if(histFrom == null){
+      const from = state.now - FIRST_LOAD_SECONDS;
+      hist = await fetchHistory({since: from});
+      histFrom = from;
+    }else{
+      hist = hist.concat(await fetchHistory({since: hist.length ? hist[hist.length - 1].t : histFrom}));
+      pruneHistory();
     }
     render();
+    loadOlder();
     if(tickCount % 15 === 0) loadCooks();
     tickCount++;
   }catch(e){
     $('dot').className = 'dot off';
-    $('livetxt').textContent = 'Dashboard server stopped';
+    if(e.status === 401){
+      $('login-modal').hidden = false;
+      $('livetxt').textContent = 'Sign in required';
+    }else{
+      $('livetxt').textContent = 'Dashboard server stopped';
+    }
+  }finally{
+    ticking = false;
   }
 }
 
@@ -771,6 +841,7 @@ $('ranges').addEventListener('click', e => {
   range = +b.dataset.r;
   document.querySelectorAll('#ranges button').forEach(x => x.classList.toggle('sel', x === b));
   drawChart();
+  loadOlder();
 });
 new ResizeObserver(() => drawChart()).observe($('chart'));
 tick();

@@ -1,6 +1,20 @@
 """Unit tests for pure cook analytics."""
 
-from grill_live.analytics import compute_derived, heat_demand, lid_events, setpoint_progress
+from grill_live.analytics import CookTotals, LidDetector, compute_derived, heat_demand
+
+
+def _cook(rows, fahrenheit=True):
+    cook = CookTotals(rows[0]["t"])
+    for r in rows:
+        cook.add({**r, "fahrenheit": fahrenheit})
+    return cook
+
+
+def lid_events(rows, fahrenheit):
+    lid = LidDetector()
+    for r in rows:
+        lid.add(r["t"], r["grill"], r["set"], fahrenheit)
+    return lid.events, lid.open
 
 
 def test_lid_event_detected_and_setpoint_change_ignored_f():
@@ -63,6 +77,14 @@ def test_heat_demand_new_set_temp_starts_over():
     assert heat_demand(rows + later, now + now2)["learning"] is True
 
 
+def test_compute_derived_without_an_open_cook():
+    rows = [{"t": 1000.0 + i * 2, "on": False, "grill": 200 - i, "set": 225, "auger": False} for i in range(30)]
+    d = compute_derived(rows, None, {}, {"ok": 1, "fail": 0, "rtt": []}, {}, 1060.0)
+    assert d["cookStart"] is None and d["cookSeconds"] is None and d["reachedAt"] is None
+    assert d["heatRate"] < 0
+    assert "peak" not in d and "lid" not in d and "pelletsCook" not in d
+
+
 def test_compute_derived_ignores_cookboot_and_uses_software_probe_target():
     rows = []
     t = 5000.0
@@ -84,6 +106,7 @@ def test_compute_derived_ignores_cookboot_and_uses_software_probe_target():
     settings = {"lbPerAugerHour": 4.0, "augerTotal": 100.0, "cookBoot": 1000.0}
     d = compute_derived(
         rows=rows,
+        cook=_cook(rows),
         settings=settings,
         link_stats={"ok": 20, "fail": 0, "rtt": [500]},
         wifi_info={"rssi": -58},
@@ -104,14 +127,23 @@ def test_compute_derived_celsius_in_zone_tolerance():
         {"t": 1000.0 + i * 2, "on": True, "grill": 107 if i >= 1 else 100, "set": 100, "auger": False}
         for i in range(15)
     ]
-    d_c = compute_derived(rows, {}, {"ok": 1, "fail": 0, "rtt": []}, {}, 1030.0, fahrenheit=False)
-    d_f = compute_derived(rows, {}, {"ok": 1, "fail": 0, "rtt": []}, {}, 1030.0, fahrenheit=True)
+    d_c = compute_derived(
+        rows, _cook(rows, fahrenheit=False), {}, {"ok": 1, "fail": 0, "rtt": []}, {}, 1030.0, fahrenheit=False
+    )
+    d_f = compute_derived(rows, _cook(rows), {}, {"ok": 1, "fail": 0, "rtt": []}, {}, 1030.0, fahrenheit=True)
     assert d_c["inZone"] < 20
     assert d_f["inZone"] == 100
 
 
 def _setpoint_rows(seq):
     return [{"t": i * 60.0, "grill": g, "set": s} for i, (g, s) in enumerate(seq)]
+
+
+def setpoint_progress(rows, tol):
+    # Through CookTotals, which skips readings without temperatures and uses the 5 degree F tolerance.
+    assert tol == 5
+    progress = _cook(rows).setpoint
+    return {"heldSet": progress.held, "setChangedAt": progress.changed_at}
 
 
 def test_setpoint_progress_tracks_last_held_setpoint():

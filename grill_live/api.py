@@ -13,12 +13,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from grill_live import __version__
-from grill_live.alerts import TelegramNotifier
 from grill_live.auth import SESSION_COOKIE, SESSION_TTL_SECONDS, make_session_cookie, verify_auth, verify_csrf
 from grill_live.config import AppConfig
+from grill_live.controls import GrillControls
+from grill_live.cooks import CookTracker
 from grill_live.grill.base import GrillClient
 from grill_live.grill.pytboss_client import PytbossGrillClient
 from grill_live.grill.sim_client import SimGrillClient
+from grill_live.notify import AlertOutbox, TelegramNotifier
 from grill_live.poller import GrillPoller
 from grill_live.storage import Storage
 
@@ -75,8 +77,9 @@ def create_app(
             grill_client = client
         elif cfg.demo:
             sim = SimGrillClient()
+            tracker = CookTracker(storage)
             for row in sim.generate_initial_history():
-                storage.record_reading(row, model="PB850PS2", board="PBL")
+                tracker.record(row, model="PB850PS2", board="PBL")
             grill_client = sim
         else:
             if not cfg.grill_host:
@@ -89,18 +92,22 @@ def create_app(
 
         tg = notifier or TelegramNotifier(cfg.telegram_bot_token, cfg.telegram_chat_id)
         await grill_client.start()
-        poller = GrillPoller(cfg, grill_client, storage, tg)
+        outbox = AlertOutbox(storage, tg)
+        outbox.start()
+        poller = GrillPoller(cfg, grill_client, storage, outbox)
         poller.start()
 
         app.state.config = cfg
         app.state.storage = storage
         app.state.client = grill_client
         app.state.poller = poller
+        app.state.controls = GrillControls(poller)
         app.state.notifier = tg
         try:
             yield
         finally:
             await poller.stop()
+            await outbox.stop()
             await grill_client.stop()
             storage.close()
 
@@ -129,8 +136,9 @@ def create_app(
         return verify_auth(request, app.state.config)
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, Any]:
-        return {"ok": True, "version": __version__}
+    async def healthz() -> JSONResponse:
+        ok = app.state.poller.is_running()
+        return JSONResponse({"ok": ok, "version": __version__}, status_code=200 if ok else 503)
 
     @app.get("/")
     async def index() -> FileResponse:
@@ -169,10 +177,11 @@ def create_app(
     async def get_history(
         cook_id: int | None = Query(default=None),
         since: float = Query(default=0.0, ge=0.0),
+        until: float | None = Query(default=None, ge=0.0),
         actor: str = Depends(require_auth),
     ) -> list[dict[str, Any]]:
         _ = actor
-        return app.state.storage.get_readings(cook_id=cook_id, since=since)
+        return app.state.storage.get_readings(cook_id=cook_id, since=since, until=until)
 
     @app.get("/api/cooks")
     async def list_cooks(
@@ -203,7 +212,7 @@ def create_app(
             "board": info.get("board"),
             "model": info.get("model"),
             "firmware": info.get("pbFirmware"),
-            "capabilities": app.state.client.capabilities(bool(poller.latest.get("fahrenheit", True))).to_dict(),
+            "capabilities": app.state.client.capabilities(poller.fahrenheit).to_dict(),
             "frames": app.state.client.last_raw,
             "decoded": poller.latest.get("sample"),
         }
@@ -226,7 +235,7 @@ def create_app(
     ) -> dict[str, Any]:
         _ = actor
         try:
-            app.state.poller.update_settings(body.model_dump(exclude_unset=True))
+            app.state.poller.settings.update(body.model_dump(exclude_unset=True))
             return {"ok": True}
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -237,7 +246,7 @@ def create_app(
         actor: str = Depends(require_write),
     ) -> dict[str, Any]:
         try:
-            applied = await app.state.poller.set_grill_temp(body.temp, actor=actor)
+            applied = await app.state.controls.set_grill_temp(body.temp, actor=actor)
             return {"ok": True, "temp": applied}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -250,7 +259,7 @@ def create_app(
         actor: str = Depends(require_write),
     ) -> dict[str, Any]:
         try:
-            result = await app.state.poller.set_probe_target(body.probe, body.temp, actor=actor)
+            result = await app.state.controls.set_probe_target(body.probe, body.temp, actor=actor)
             return {"ok": True, **result}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -265,7 +274,7 @@ def create_app(
         if not body.confirm:
             raise HTTPException(status_code=400, detail="Confirmation required to turn off the grill")
         try:
-            await app.state.poller.power_off(actor=actor)
+            await app.state.controls.power_off(actor=actor)
             return {"ok": True}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -278,7 +287,7 @@ def create_app(
         actor: str = Depends(require_write),
     ) -> dict[str, Any]:
         try:
-            await app.state.poller.set_prime(body.on, actor=actor)
+            await app.state.controls.set_prime(body.on, actor=actor)
             return {"ok": True, "on": body.on}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -291,7 +300,7 @@ def create_app(
         actor: str = Depends(require_write),
     ) -> dict[str, Any]:
         try:
-            await app.state.poller.set_light(body.on, actor=actor)
+            await app.state.controls.set_light(body.on, actor=actor)
             return {"ok": True, "on": body.on}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -301,9 +310,10 @@ def create_app(
     @app.post("/api/alerts/test")
     async def test_alert(actor: str = Depends(require_write)) -> dict[str, Any]:
         _ = actor
-        ok, err = await app.state.notifier.send("Grill Live test alert: Telegram notifications are working.")
-        if not ok:
-            raise HTTPException(status_code=400 if "not configured" in (err or "") else 502, detail=err or "send failed")
+        tg: TelegramNotifier = app.state.notifier
+        result = await tg.send("Grill Live test alert: Telegram notifications are working.")
+        if not result.ok:
+            raise HTTPException(status_code=502 if tg.configured else 400, detail=result.error)
         return {"ok": True}
 
     if STATIC_DIR.exists():
