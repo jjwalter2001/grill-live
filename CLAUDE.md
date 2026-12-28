@@ -94,6 +94,8 @@ uv run python server.py --demo   # thin shim calling grill_live.cli:main
 
 - The grill lives on the Google Wifi subnet (`192.168.86.0/24`). Deploy on `wnas2`,
   which reaches that subnet via `enp3s0`.
+- It is a git stack in the wnas2 Dockhand since 2026-12-28: push homelab, then run
+  `scripts/deploy-stack.sh grill-live` on wnas2 (see `homelab/CLAUDE.md`).
 - Standard container ownership: `PUID=1000`, `PGID=3000`. Persist `/app/data/grill_live.db`
   as a bind mount under `/mnt/pool1/apps/grill-live/data`.
 - Auth: configure `API_TOKEN` and/or Cloudflare Access JWT verification
