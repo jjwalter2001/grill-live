@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from grill_live.alerts import DEFAULT_ALERT_CONFIG
+from grill_live.alert_config import DEFAULT_ALERT_CONFIG, update_alert_config
 from grill_live.storage import Storage
 
 PROBE_KEYS = ("p1", "p2", "p3", "p4")
@@ -52,4 +52,4 @@ class SettingsStore:
                 if key in PROBE_KEYS:
                     self.set_software_target(key, temp)
         if isinstance(patch.get("alertConfig"), dict):
-            self.save("alertConfig", {**self.alert_config, **patch["alertConfig"]})
+            self.save("alertConfig", update_alert_config(self.alert_config, patch["alertConfig"]))

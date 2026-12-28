@@ -21,6 +21,11 @@ SESSION_TTL_SECONDS = 30 * 24 * 3600
 _jwks_clients: dict[str, jwt.PyJWKClient] = {}
 
 
+def token_matches(candidate: str, api_token: str) -> bool:
+    """Compare in constant time, as bytes: compare_digest raises on text that is not plain ASCII."""
+    return hmac.compare_digest(candidate.encode("utf-8"), api_token.encode("utf-8"))
+
+
 def make_session_cookie(api_token: str, now: float | None = None) -> str:
     ts = str(int(now if now is not None else time.time()))
     sig = hmac.new(api_token.encode("utf-8"), ts.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -39,7 +44,7 @@ def verify_session_cookie(cookie: str, api_token: str, now: float | None = None)
     if ts > cur + 300 or cur - ts > SESSION_TTL_SECONDS:
         return False
     expected = hmac.new(api_token.encode("utf-8"), ts_str.encode("utf-8"), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(sig, expected)
+    return token_matches(sig, expected)
 
 
 def verify_csrf(request: Request) -> None:
@@ -95,7 +100,7 @@ def verify_auth(request: Request, config: AppConfig) -> str:
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
             candidate = auth_header[7:].strip()
-            if hmac.compare_digest(candidate, config.api_token):
+            if token_matches(candidate, config.api_token):
                 return "token"
         cookie = request.cookies.get(SESSION_COOKIE, "")
         if verify_session_cookie(cookie, config.api_token):
@@ -108,11 +113,7 @@ def verify_auth(request: Request, config: AppConfig) -> str:
         if actor:
             return actor
 
-    # 3. Trusted CF Access header fallback (only when explicitly enabled)
-    if cf_jwt and config.trust_cf_access_header:
-        return request.headers.get("Cf-Access-Authenticated-User-Email") or "cf-access"
-
-    # 4. Optional read-only LAN access (never permits writes without auth)
+    # 3. Optional read-only LAN access (never permits writes without auth)
     if config.allow_unauthenticated_lan and not is_write:
         return "lan-ro"
 

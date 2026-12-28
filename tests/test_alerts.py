@@ -1,6 +1,9 @@
 """Unit tests for pure alert evaluation."""
 
-from grill_live.alerts import DEFAULT_ALERT_CONFIG, evaluate_alerts
+import pytest
+
+from grill_live.alert_config import DEFAULT_ALERT_CONFIG, repair_alert_config, update_alert_config
+from grill_live.alerts import evaluate_alerts
 
 
 def _sample(**overrides):
@@ -22,7 +25,7 @@ def _sample(**overrides):
 
 def test_error_preheat_and_probe_alerts_and_dedupe():
     sample = _sample(p1=203, p2=166, errors=["Out of pellets"])
-    derived = {"reachedAt": 100.0, "preheatSeconds": 400, "hopper": {"left": 1.5}}
+    derived = {"reachedAt": 100.0, "preheatSeconds": 400, "hopper": {"left": 1.5, "at": 50.0}}
     emitted, _ = evaluate_alerts(
         sample=sample,
         derived=derived,
@@ -37,7 +40,7 @@ def test_error_preheat_and_probe_alerts_and_dedupe():
     assert "preheat" in keys
     assert "probe:p1:203" in keys
     assert "probe:p2:165" in keys
-    assert "low_hopper" in keys
+    assert "low_hopper:50" in keys
 
     # Second pass with already_sent emits nothing.
     emitted2, _ = evaluate_alerts(
@@ -140,3 +143,56 @@ def test_flameout_during_warmup_still_caught_below_previous_setpoint():
 def test_flameout_warmup_ends_once_new_setpoint_held():
     _, since = _flameout(grill=270, now=1600.0, heldSet=300)
     assert since == 1600.0
+
+
+def test_low_hopper_alerts_again_after_a_refill():
+    def evaluate(filled_at, already_sent):
+        emitted, _ = evaluate_alerts(
+            sample=_sample(p1=None, p2=None),
+            derived={"hopper": {"left": 1.0, "at": filled_at}},
+            cook_id=1,
+            alert_cfg={**DEFAULT_ALERT_CONFIG, "notReached": False},
+            already_sent=already_sent,
+            now=5000.0,
+        )
+        return {k for k, _ in emitted}
+
+    first = evaluate(100.0, set())
+    assert len(first) == 1
+    assert evaluate(100.0, first) == set()
+    assert len(evaluate(4000.0, first)) == 1
+
+
+@pytest.mark.parametrize(
+    ("overrides", "now", "fires"),
+    [
+        ({}, 2799.0, False),
+        ({}, 2800.0, True),
+        ({"heatRate": 0.4}, 2800.0, True),
+        ({"heatRate": 3.0}, 2800.0, False),  # slow, but getting there
+        ({"setChangedAt": 2000.0}, 2800.0, False),  # a new set point gets the full time
+        ({"reachedAt": 1500.0, "heldSet": 225}, 2800.0, False),  # from here on it is a flameout
+    ],
+)
+def test_not_reaching_temperature(overrides, now, fires):
+    emitted, _ = evaluate_alerts(
+        sample=_sample(grill=120, p1=None, p2=None),
+        derived={"cookStart": 1000.0, "setChangedAt": 1000.0, "reachedAt": None, "heatRate": None, **overrides},
+        cook_id=1,
+        alert_cfg=DEFAULT_ALERT_CONFIG,
+        already_sent={"preheat"},
+        now=now,
+    )
+    assert [k for k, _ in emitted] == (["not_reached"] if fires else [])
+
+
+@pytest.mark.parametrize("patch", [{"lowHopperLbs": "lots"}, {"flameoutMinutes": float("nan")}, {"flameoutDrop": -5}, {"typo": 1}])
+def test_bad_alert_settings_are_refused(patch):
+    with pytest.raises(ValueError, match=f"alertConfig.{next(iter(patch))}"):
+        update_alert_config(DEFAULT_ALERT_CONFIG, patch)
+
+
+def test_bad_stored_alert_settings_fall_back_to_defaults():
+    stored = {"flameoutDrop": 40, "lowHopperLbs": "lots", "lostContactMinutes": None, "old": 1, "preheat": False}
+    assert repair_alert_config(stored) == {**DEFAULT_ALERT_CONFIG, "flameoutDrop": 40, "preheat": False}
+    assert repair_alert_config("nonsense") == DEFAULT_ALERT_CONFIG

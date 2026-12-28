@@ -132,3 +132,18 @@ def test_failed_write_leaves_tracker_and_database_in_step(monkeypatch):
         assert tracker.record(_row(1002.0)).cook_id == s.list_cooks()[0]["id"]
     finally:
         s.close()
+
+
+def test_cook_ends_at_its_last_reading_when_the_grill_is_off_after_downtime():
+    s = Storage(":memory:")
+    try:
+        cook_id = CookTracker(s).record(_row(1000.0)).cook_id
+        after = CookTracker(s)
+        three_days = 3 * 24 * 3600.0
+        tracked = after.record(_row(1000.0 + three_days, on=False))
+        assert tracked.events == (CookClosed(cook_id, "gap"),)
+        assert not tracked.recorded
+        assert after.cook_id is None
+        assert s.get_cook(cook_id)["endedAt"] == 1000.0
+    finally:
+        s.close()

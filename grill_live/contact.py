@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from grill_live.alerts import DEFAULT_ALERT_CONFIG, fmt_dur
+from grill_live.alert_config import DEFAULT_ALERT_CONFIG
+from grill_live.alerts import fmt_dur
 
 
 @dataclass(frozen=True)

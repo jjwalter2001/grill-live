@@ -70,35 +70,40 @@ class CookTracker:
     ) -> Tracked:
         """Store a reading, opening or closing a cook as needed.
 
-        - On: belongs to the open cook, or opens one. After a gap of COOK_RESUME_GAP_SECONDS
-          the old cook ends at its last reading and a new one starts.
+        - After a gap of COOK_RESUME_GAP_SECONDS the open cook ends at its last reading,
+          whether the grill is on or off by then.
+        - On: belongs to the open cook, or opens one.
         - Off with a cook open: still that cook, until OFF_SAMPLES_TO_CLOSE in a row end it.
         - Off without a cook: while ``cooling``, stored under the cook that just ended (or
           none after a restart) to keep the cool-down curve. Otherwise not stored.
         """
         try:
             with self._storage.transaction():
+                stale = self._close_after_gap(row["t"], lb_per_auger_hour)
                 if row.get("on"):
-                    return self._record_on(row, model, board, lb_per_auger_hour)
+                    return self._record_on(row, model, board, stale)
                 if self.cook_id is not None:
                     return self._record_off(row, lb_per_auger_hour)
                 if cooling:
                     self._storage.insert_reading(self._last_closed_id, row)
-                    return Tracked(True, self._last_closed_id)
-                return Tracked(False)
+                    return Tracked(True, self._last_closed_id, stale)
+                return Tracked(False, events=stale)
         except Exception:
             self._load()  # the write was rolled back, so go back to what is stored
             raise
 
+    def _close_after_gap(self, now: float, lb_per_auger_hour: float) -> tuple[CookClosed, ...]:
+        last_at = self.totals.last_at if self.totals is not None else None
+        if last_at is None or now - last_at <= COOK_RESUME_GAP_SECONDS:
+            return ()
+        return (self._close(last_at, "gap", lb_per_auger_hour),)
+
     def _record_on(
-        self, row: dict[str, Any], model: str | None, board: str | None, lb_per_auger_hour: float
+        self, row: dict[str, Any], model: str | None, board: str | None, stale: tuple[CookClosed, ...]
     ) -> Tracked:
-        events: list[CookOpened | CookClosed] = []
+        events: list[CookOpened | CookClosed] = [*stale]
         self._off_count = 0
         self._last_closed_id = None
-        last_at = self.totals.last_at if self.totals is not None else None
-        if last_at is not None and row["t"] - last_at > COOK_RESUME_GAP_SECONDS:
-            events.append(self._close(last_at, "gap", lb_per_auger_hour))
         if self.cook_id is None:
             self.cook_id = self._storage.open_cook(row["t"], model, board, row.get("grill"))
             self.totals = CookTotals(row["t"])

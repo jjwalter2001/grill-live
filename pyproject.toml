@@ -1,6 +1,6 @@
 [project]
 name = "grill-live"
-version = "0.3.0"
+version = "0.4.0"
 description = "Local live dashboard and authenticated control server for Pit Boss Wi-Fi pellet grills"
 readme = "README.md"
 requires-python = ">=3.12"

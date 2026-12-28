@@ -76,7 +76,6 @@ Settings come from environment variables or a `.env` file in the project folder.
 | `CF_ACCESS_TEAM_DOMAIN` | | none | Cloudflare Access team domain, such as `example.cloudflareaccess.com` |
 | `CF_ACCESS_AUD` | | none | Audience tag of the Cloudflare Access application |
 | `ALLOW_UNAUTHENTICATED_LAN` | | off | Let anyone who can reach the port view, but not control |
-| `TRUST_CF_ACCESS_HEADER` | | off | See the warning under Authentication |
 | `TELEGRAM_BOT_TOKEN` | | none | Telegram bot token |
 | `TELEGRAM_CHAT_ID` | | none | Telegram chat that receives the alerts |
 
@@ -91,15 +90,13 @@ Anyone who can use the controls can change the temperature of a fire or turn it 
 
 Requests that change something are also checked for their origin: a browser request must come from the dashboard's own host name. A reverse proxy in front of the app therefore has to pass the original `Host` header on. Cloudflare Tunnel does so by default.
 
-Leave `TRUST_CF_ACCESS_HEADER` off. It accepts any request that carries a Cloudflare Access header, without verifying it, so anyone who can reach the port directly can fake one.
-
 The grill itself has **no authentication** on your network. Anything on the same Wi-Fi can read it and send it commands without this app. Consider a separate Wi-Fi network for it that the machine running Grill Live can reach.
 
 ## Controls
 
 - **Set temperature** offers only the steps the grill accepts, and only while the grill is on.
 - **Probe targets** are stored by the app, which uses them for the estimates and alerts. While the grill is on they are also sent to it.
-- **Prime auger** runs the auger until you press **Stop prime**. There is no automatic stop.
+- **Prime auger** runs the auger until you press **Stop prime**, at most 60 seconds. Press it again for a longer prime. If the app is killed while priming, nothing stops the auger, so check it.
 - **Turn off grill** starts the normal shutdown with its cool-down. The app cannot switch a grill on.
 
 Every command is recorded with its time and result. `GET /api/audit` returns the latest commands and alerts.
@@ -112,13 +109,14 @@ Create a bot with Telegram's @BotFather, set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_
 |---|---|
 | Hardware errors | The grill reports an error, such as a failed igniter or no pellets |
 | Preheat reached | The set temperature is first reached |
+| Not reaching temperature | The set temperature is not reached within 30 minutes and the grill is not climbing, such as after a failed ignition. Changing the set temperature restarts the 30 minutes |
 | Probe target reached | A probe reaches its target |
 | Low hopper | The estimate drops to the threshold (2 lb by default) |
 | Possible flameout | The grill stays 25°F below where it should be for 5 minutes. After you raise the set temperature it gets 30 minutes to climb |
 | Cook complete | The grill is switched off. Gives the duration, peak and pellets used |
 | Lost contact | No reading for 5 minutes during a cook, for example after a power cut or lost Wi-Fi. A second message follows when the grill is back |
 
-Most alerts are sent once per cook. Lost contact is sent for each loss. If Telegram cannot be reached, the app keeps trying for up to 12 hours, also after a restart, and says in the message how late it is.
+Most alerts are sent once per cook. Lost contact is sent for each loss, and low hopper again after each **Filled hopper**. If Telegram cannot be reached, the app keeps trying for up to 12 hours, also after a restart, and says in the message how late it is.
 
 The app cannot report its own absence. If it might stop unnoticed, watch `/healthz` from outside.
 

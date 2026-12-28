@@ -4,7 +4,7 @@ import pytest
 
 from grill_live.grill.pytboss_client import PytbossGrillClient
 
-# Real frames captured from Walter's PB850PS2 (id: PBL-943CC6886E94, app: Lowes).
+# Real frames captured from a real PB850PS2 (app: Lowes). ID and Wi-Fi name are made up.
 PBL_LOWES_STATE = {
     "sc_12": "FE0C00050009060009060000000000000000080201080000080201FF",
     "sc_11": "FE0B000500090600090600000000000000000806000806020100000000000000000001010100000100000000FF",
@@ -35,7 +35,7 @@ class FakeConn:
             return self.state_resp
         if method == "Sys.GetInfo":
             return {
-                "id": "PBL-943CC6886E94",
+                "id": "PBL-000000000000",
                 "app": "Lowes",
                 "fw_id": "20200719-061935",
                 "mg_version": "2.17.0",
@@ -44,7 +44,7 @@ class FakeConn:
                 "ram_min_free": 37624,
                 "ram_size": 232224,
                 "arch": "esp32",
-                "wifi": {"ssid": "Gallifrey II"},
+                "wifi": {"ssid": "Example WiFi"},
             }
         if method == "PB.GetFirmwareVersion":
             return {"firmwareVersion": "0.5.7"}
@@ -88,7 +88,7 @@ async def test_pb850ps2_capabilities_and_real_frame_decode():
     assert info["board"] == "PBL"
     assert info["model"] == "PB850PS2"
     assert info["pbFirmware"] == "0.5.7"
-    assert info["ssid"] == "Gallifrey II"
+    assert info["ssid"] == "Example WiFi"
 
 
 async def test_empty_state_returns_none():
@@ -174,3 +174,32 @@ async def test_poller_preserves_on_state_across_partial_sc12_frame():
         assert applied == 180
     finally:
         storage.close()
+
+
+async def test_grill_unreachable_at_startup_connects_on_a_later_request():
+    from pytboss.exceptions import NotConnectedError
+
+    class SleepingConn(FakeConn):
+        asleep = True
+
+        async def connect(self):
+            if self.asleep:
+                raise NotConnectedError("no answer")
+            await super().connect()
+
+    conn = SleepingConn(PBL_LOWES_STATE)
+    client = PytbossGrillClient("192.0.2.1", model="PB850PS2", conn=conn)
+    await client.start()
+    assert client.capabilities().board == "PBL"
+    with pytest.raises(NotConnectedError):
+        await client.get_info()
+    conn.asleep = False
+    assert (await client.get_info())["ssid"] == "Example WiFi"
+    assert (await client.get_state())["on"] is True
+
+
+async def test_unknown_model_still_stops_the_app():
+    from pytboss.exceptions import InvalidGrill
+
+    with pytest.raises(InvalidGrill):
+        await PytbossGrillClient("192.0.2.1", model="NOPE", conn=FakeConn(PBL_LOWES_STATE)).start()

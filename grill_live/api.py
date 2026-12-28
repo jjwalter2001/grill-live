@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -13,7 +12,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from grill_live import __version__
-from grill_live.auth import SESSION_COOKIE, SESSION_TTL_SECONDS, make_session_cookie, verify_auth, verify_csrf
+from grill_live.auth import SESSION_COOKIE, SESSION_TTL_SECONDS, make_session_cookie, token_matches, verify_auth, verify_csrf
+from grill_live.body_limit import BodySizeLimit
 from grill_live.config import AppConfig
 from grill_live.controls import GrillControls
 from grill_live.cooks import CookTracker
@@ -55,8 +55,8 @@ class CookPatchRequest(BaseModel):
 
 
 class SettingsPatchRequest(BaseModel):
-    hopperLbs: float | None = None
-    lbPerAugerHour: float | None = None
+    hopperLbs: float | None = Field(default=None, allow_inf_nan=False)
+    lbPerAugerHour: float | None = Field(default=None, allow_inf_nan=False)
     apNames: dict[str, str] | None = None
     softwareTargets: dict[str, int | None] | None = None
     alertConfig: dict[str, Any] | None = None
@@ -106,6 +106,7 @@ def create_app(
         try:
             yield
         finally:
+            await app.state.controls.stop()
             await poller.stop()
             await outbox.stop()
             await grill_client.stop()
@@ -113,16 +114,10 @@ def create_app(
 
     app = FastAPI(title="Grill Live", version=__version__, lifespan=lifespan)
 
+    app.add_middleware(BodySizeLimit, max_bytes=MAX_BODY_BYTES)
+
     @app.middleware("http")
-    async def body_size_limit(request: Request, call_next):
-        if request.method in ("POST", "PUT", "PATCH"):
-            cl = request.headers.get("content-length")
-            if cl:
-                try:
-                    if int(cl) > MAX_BODY_BYTES:
-                        return JSONResponse({"error": "request body too large"}, status_code=413)
-                except ValueError:
-                    return JSONResponse({"error": "invalid content-length"}, status_code=400)
+    async def no_store(request: Request, call_next):
         resp = await call_next(request)
         if request.url.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
@@ -150,7 +145,7 @@ def create_app(
         token = app.state.config.api_token
         if not token:
             raise HTTPException(status_code=400, detail="API_TOKEN is not configured")
-        if not hmac.compare_digest(body.token.strip(), token):
+        if not token_matches(body.token.strip(), token):
             raise HTTPException(status_code=401, detail="Invalid token")
         cookie_val = make_session_cookie(token)
         response.set_cookie(

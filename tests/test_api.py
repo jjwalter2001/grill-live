@@ -88,7 +88,6 @@ def test_auth_and_csrf_guards():
         local_only=False,
         host="0.0.0.0",
         api_token="secret-token-123",
-        trust_cf_access_header=True,
     )
     with TestClient(app) as tc:
         # Public health check still works
@@ -113,16 +112,16 @@ def test_auth_and_csrf_guards():
             == 403
         )
 
-        # Trusted CF Access header works
+        # An unverified CF Access header is not enough
         assert (
             tc.get(
                 "/api/state",
                 headers={
                     "Cf-Access-Jwt-Assertion": "dummy.jwt.value",
-                    "Cf-Access-Authenticated-User-Email": "walter@example.com",
+                    "Cf-Access-Authenticated-User-Email": "owner@example.com",
                 },
             ).status_code
-            == 200
+            == 401
         )
 
         # Login endpoint issues session cookie
@@ -220,3 +219,13 @@ def test_alert_test_endpoint_reports_the_reason_without_the_token():
     app, _ = _make_client(notifier=TelegramNotifier())
     with TestClient(app) as tc:
         assert tc.post("/api/alerts/test").status_code == 400
+
+
+def test_bad_alert_settings_are_rejected_and_not_saved():
+    app, _ = _make_client()
+    with TestClient(app) as tc:
+        before = tc.get("/api/state").json()["alerts"]["config"]
+        bad = tc.post("/api/settings", json={"alertConfig": {"lowHopperLbs": "lots"}})
+        assert bad.status_code == 400
+        assert "lowHopperLbs" in bad.json()["detail"]
+        assert tc.get("/api/state").json()["alerts"]["config"] == before

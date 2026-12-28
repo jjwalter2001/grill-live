@@ -670,7 +670,7 @@ $('ctl-temp-btn').addEventListener('click', () => {
 });
 $('ctl-prime-btn').addEventListener('click', () => {
   const next = !(state && state.sample && state.sample.prime);
-  apiPost('/api/control/prime', {on: next}, next ? 'Auger prime started' : 'Auger prime stopped');
+  apiPost('/api/control/prime', {on: next}, next ? 'Auger prime started, stops after a minute' : 'Auger prime stopped');
 });
 $('ctl-light-btn').addEventListener('click', () => {
   const next = !(state && state.sample && state.sample.light);
@@ -702,6 +702,7 @@ $('alerts-btn').addEventListener('click', () => {
     $('al-enabled').checked = !!cfg.enabled;
     $('al-errors').checked = !!cfg.errors;
     $('al-preheat').checked = !!cfg.preheat;
+    $('al-notReached').checked = !!cfg.notReached;
     $('al-probeTarget').checked = !!cfg.probeTarget;
     $('al-lowHopper').checked = !!cfg.lowHopper;
     $('al-lowHopperLbs').value = cfg.lowHopperLbs ?? 2.0;
@@ -717,6 +718,7 @@ $('alerts-save').addEventListener('click', () => {
     enabled: $('al-enabled').checked,
     errors: $('al-errors').checked,
     preheat: $('al-preheat').checked,
+    notReached: $('al-notReached').checked,
     probeTarget: $('al-probeTarget').checked,
     lowHopper: $('al-lowHopper').checked,
     lowHopperLbs: parseFloat($('al-lowHopperLbs').value) || 2.0,

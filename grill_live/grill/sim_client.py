@@ -156,7 +156,7 @@ class SimGrillClient:
             "ram_min_free": 37624,
             "ram_size": 232236,
             "arch": "esp32",
-            "ssid": "Gallifrey II",
+            "ssid": "Example WiFi",
             "known": True,
             "tested": True,
             "pbFirmware": "0.5.7",
@@ -177,7 +177,7 @@ class SimGrillClient:
         return {
             "scanning": False,
             "results": [
-                {"ssid": "Gallifrey II", "bssid": "02:00:00:00:00:01", "rssi": -56 + random.randint(-2, 2), "channel": 1},
+                {"ssid": "Example WiFi", "bssid": "02:00:00:00:00:01", "rssi": -56 + random.randint(-2, 2), "channel": 1},
                 {"ssid": "Neighbor", "bssid": "02:00:00:00:00:02", "rssi": -81, "channel": 11},
             ],
         }

@@ -31,7 +31,6 @@ class AppConfig:
     demo: bool = False
     db_path: str = "data/grill_live.db"
     api_token: str = ""
-    trust_cf_access_header: bool = False
     cf_access_team_domain: str = ""
     cf_access_aud: str = ""
     allow_unauthenticated_lan: bool = False
@@ -44,11 +43,7 @@ class AppConfig:
 
     @property
     def auth_enabled(self) -> bool:
-        return bool(
-            self.api_token
-            or (self.cf_access_team_domain and self.cf_access_aud)
-            or self.trust_cf_access_header
-        )
+        return bool(self.api_token or (self.cf_access_team_domain and self.cf_access_aud))
 
     @property
     def telegram_configured(self) -> bool:
@@ -107,7 +102,6 @@ class AppConfig:
             demo=demo,
             db_path=db_path,
             api_token=os.environ.get("API_TOKEN", "").strip(),
-            trust_cf_access_header=_bool_env("TRUST_CF_ACCESS_HEADER", False),
             cf_access_team_domain=os.environ.get("CF_ACCESS_TEAM_DOMAIN", "").strip(),
             cf_access_aud=os.environ.get("CF_ACCESS_AUD", "").strip(),
             allow_unauthenticated_lan=_bool_env("ALLOW_UNAUTHENTICATED_LAN", False),

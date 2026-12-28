@@ -25,13 +25,14 @@ uv run python server.py --demo   # thin shim calling grill_live.cli:main
   keeps `analytics.CookTotals`, the running figures of the open cook, and rebuilds them from SQLite at start.
 - `poller.py`: the poll loop. Keeps only the last hour of readings (`RECENT_SECONDS`), so anything that covers
   a whole cook belongs in `CookTotals`.
+- `body_limit.py`: 64 KB limit on request bodies, counted as they arrive. Same module in snapmaker-live.
 - `controls.py`: commands to the grill, with audit log. `settings.py`: user settings. `storage.py`: SQL only.
 - `alerts.py`: pure alert rules. `contact.py`: lost contact. `notify.py`: Telegram and the alert outbox.
 - `static/app.js` loads the last 2 h 15 min first. `loadOlder()` fetches the rest when a chart range needs it.
 
 ## Hardware Notes (PB850PS2 / PBL)
 
-- Confirmed hardware: `PB850PS2`, control board `PBL`, `id: "PBL-943CC6886E94"`,
+- Confirmed hardware: `PB850PS2`, control board `PBL`, `id: "PBL-000000000000"` (made up),
   `app: "Lowes"`, firmware `0.5.7`, Mongoose OS `2.17.0`.
 - Probes: 2 meat probes (`p1`, `p2`). Slots `p3` and `p4` report `000` instead of `960`
   and are sanitized to `None` in `PytbossGrillClient.get_state()`.
@@ -66,6 +67,18 @@ uv run python server.py --demo   # thin shim calling grill_live.cli:main
 - Each alert key is sent once per cook, so a second flameout in the same cook is silent.
 
 ## Alerts and Health
+
+- `grill_live/alert_config.py`: the typed alert settings. The API refuses unknown settings and bad values;
+  bad stored ones fall back to their defaults at load, so they cannot stop the alerts. A new alert setting
+  is added there, plus a checkbox in `static/`.
+- Not reaching temperature: `notReachedMinutes` (30) since the cook start or the last set point change,
+  with the set point never reached and a heat rate under 1°F per minute.
+- The low hopper key holds the fill time, so each fill can alert once per cook.
+- A cook whose last reading is over 30 minutes old ends at that reading, also when the grill is off on return.
+- Primer: `controls.py` stops it after 60 s, with retries, and at shutdown. Whether the PBL board has its
+  own limit is unknown.
+- An unreachable grill at startup is not an error: the client connects on a later poll. An unknown model
+  still stops the app.
 
 - `grill_live/notify.py`: alerts are written to `alert_log` as `pending` and sent by one background
   worker, which retries with backoff until Telegram accepts or refuses them or they are 12 hours old.

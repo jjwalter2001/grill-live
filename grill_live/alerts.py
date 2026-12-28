@@ -4,21 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-DEFAULT_ALERT_CONFIG: dict[str, Any] = {
-    "enabled": True,
-    "errors": True,
-    "preheat": True,
-    "probeTarget": True,
-    "lowHopper": True,
-    "lowHopperLbs": 2.0,
-    "flameout": True,
-    "flameoutDrop": 25,
-    "flameoutMinutes": 5,
-    "flameoutWarmupMinutes": 30,
-    "cookDone": True,
-    "lostContact": True,
-    "lostContactMinutes": 5,
-}
+from grill_live.alert_config import DEFAULT_ALERT_CONFIG
+
+# Below this rate (degrees F per minute) the grill counts as no longer warming up.
+CLIMBING_RATE = 1.0
 
 
 def fmt_dur(seconds: float | None) -> str:
@@ -99,7 +88,19 @@ def evaluate_alerts(
                 f"Grill preheated to {set_temp}{unit} (cook time: {fmt_dur(derived.get('preheatSeconds'))}).",
             )
 
-    # 3. Probe targets reached (native or software target)
+    # 3. Set point never reached, such as after a failed ignition the grill does not report
+    if cfg.get("notReached") and sample.get("on") and derived.get("reachedAt") is None:
+        g, s = sample.get("grill"), sample.get("set")
+        since = max(derived.get("cookStart") or now, derived.get("setChangedAt") or 0.0)
+        climbing = (derived.get("heatRate") or 0.0) >= (CLIMBING_RATE if fahrenheit else CLIMBING_RATE / 1.8)
+        if g is not None and s and not climbing and now - since >= float(cfg["notReachedMinutes"]) * 60.0:
+            emit(
+                "not_reached",
+                f"Grill is not reaching {s}{unit}: at {g}{unit} after {fmt_dur(now - since)} and not climbing. "
+                "Check the fire and the pellets.",
+            )
+
+    # 4. Probe targets reached (native or software target)
     if cfg.get("probeTarget") and sample.get("on"):
         for idx, (pkey, tkey) in enumerate(
             (("p1", "p1Target"), ("p2", "p2Target"), ("p3", None), ("p4", None)),
@@ -117,18 +118,18 @@ def evaluate_alerts(
                     f"Probe {idx} reached target {tgt}{unit} (reading {val}{unit}).",
                 )
 
-    # 4. Low hopper
+    # 5. Low hopper. The key holds the fill time, so a refill arms the alert again.
     hopper = derived.get("hopper")
     if cfg.get("lowHopper") and hopper is not None:
         threshold = float(cfg.get("lowHopperLbs", 2.0))
         left = float(hopper["left"])
         if left <= threshold:
             emit(
-                "low_hopper",
+                f"low_hopper:{int(hopper['at'])}",
                 f"Low pellet hopper: approximately {left:.1f} lb remaining.",
             )
 
-    # 5. Sustained flameout after preheat, allowing for warm-up to a raised set point
+    # 6. Sustained flameout after preheat, allowing for warm-up to a raised set point
     new_flameout_since: float | None = None
     if cfg.get("flameout") and sample.get("on") and derived.get("reachedAt") is not None:
         g, s = sample.get("grill"), sample.get("set")
@@ -145,7 +146,7 @@ def evaluate_alerts(
                     f"Possible flameout: grill at {g}{unit}, target {s}{unit} for {fmt_dur(now - new_flameout_since)}.",
                 )
 
-    # 6. Cook done
+    # 7. Cook done
     if cfg.get("cookDone") and finished_cook is not None:
         emit("cook_done", cook_done_message(finished_cook, unit))
 

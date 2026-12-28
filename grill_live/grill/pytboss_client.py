@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from pytboss import HttpConnection, PitBoss
+from pytboss.exceptions import NotConnectedError
 
 from grill_live.grill.base import Capabilities
 
@@ -100,9 +101,20 @@ class PytbossGrillClient:
         self._boss = PitBoss(self._conn, grill_model=model, control_board=control_board)
         self.last_raw: dict[str, Any] | None = None
         self._last_fahrenheit = True
+        self._connected = False
 
     async def start(self) -> None:
-        await self._boss.start()
+        """Load the grill's specification and connect. An unreachable grill is not an error: later requests try again."""
+        try:
+            await self._boss.start()
+            self._connected = True
+        except NotConnectedError as exc:
+            logger.warning("Grill not reachable at startup, will keep trying: %s", exc)
+
+    async def _connect(self) -> None:
+        if not self._connected:
+            await self._conn.connect()
+            self._connected = True
 
     async def stop(self) -> None:
         await self._boss.stop()
@@ -134,6 +146,7 @@ class PytbossGrillClient:
         )
 
     async def get_state(self) -> dict[str, Any] | None:
+        await self._connect()
         raw = await self._boss.get_state()
         if not raw:
             # Firmware blanks sc_11/sc_12 briefly after an MCU command; keep prior sample.
@@ -146,6 +159,7 @@ class PytbossGrillClient:
         return norm
 
     async def get_info(self) -> dict[str, Any]:
+        await self._connect()
         info = await self._conn.send_command("Sys.GetInfo", {})
         info_dict = dict(info) if isinstance(info, dict) else {}
         pb_fw: str | None = None

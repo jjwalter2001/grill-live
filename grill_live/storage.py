@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from grill_live.alerts import DEFAULT_ALERT_CONFIG
+from grill_live.alert_config import DEFAULT_ALERT_CONFIG, repair_alert_config
 
 READING_BOOL_KEYS = ("on", "fan", "auger", "igniter", "light", "prime", "fahrenheit")
 MAX_READINGS = 30000
@@ -194,10 +194,8 @@ class Storage:
                     val = json.loads(row["value_json"])
                 except ValueError:
                     continue
-                if row["key"] == "alertConfig" and isinstance(val, dict):
-                    merged = dict(DEFAULT_ALERT_CONFIG)
-                    merged.update(val)
-                    out["alertConfig"] = merged
+                if row["key"] == "alertConfig":
+                    out["alertConfig"] = repair_alert_config(val)
                 else:
                     out[row["key"]] = val
             return out
